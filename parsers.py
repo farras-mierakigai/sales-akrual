@@ -341,7 +341,11 @@ def parse_shopee_income(path):
         g_lainnya = cols_in_group("Biaya Lainnya")
         g_pajak = cols_in_group("Pajak")
         c_xtra = [i for i in range(i_start, i_end) if header[i].startswith("Biaya Gratis Ongkir XTRA")]
+        # format baru (2026): "Biaya Administrasi (termasuk PPN 11%)" di grup "Biaya Platform" + "Biaya Pembayaran"
         c_admin = idx.get("Biaya Administrasi")
+        if c_admin is None:
+            c_admin = next((i for i in range(i_start, i_end) if header[i].startswith("Biaya Administrasi")), None)
+        c_bayar = idx.get("Biaya Pembayaran")
         c_proses = idx.get("Biaya Proses Pesanan")
         c_ams = idx.get("Biaya Komisi AMS")
         c_refund = idx.get("Jumlah Pengembalian Dana ke Pembeli")
@@ -369,7 +373,7 @@ def parse_shopee_income(path):
                 biaya_admin=v(c_admin),
                 biaya_proses=v(c_proses),
                 biaya_xtra=vs(c_xtra),
-                biaya_layanan=vs(g_layanan),
+                biaya_layanan=vs(g_layanan) + v(c_bayar),
                 komisi_ams=v(c_ams),
                 promosi_lain=vs(g_promosi) - v(c_ams),
                 biaya_lainnya=vs(g_lainnya),
@@ -698,7 +702,7 @@ def tiktok_income_summary(wb):
 
 # ---------------------------------------------------------------- entry point + cache
 
-PARSER_VERSION = "14"   # 13: kolom wilayah pembeli (province, city); 14: + kecamatan (district, Shopee dari Alamat Pengiriman)
+PARSER_VERSION = "15"   # 13: kolom wilayah pembeli (province, city); 14: + kecamatan (district, Shopee dari Alamat Pengiriman); 15: income Shopee format baru (Biaya Administrasi termasuk PPN, Biaya Pembayaran)
 
 KINDS = {
     "shopee_orders": "Shopee · Order.all",

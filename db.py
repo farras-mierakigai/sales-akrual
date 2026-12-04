@@ -504,6 +504,7 @@ REPARSE_RULES = [
     (("shopee_orders", "tiktok_orders"), BUYER_PARSER, "kolom pembeli"),
     (("tiktok_income",), 12, "kolom refund format export TikTok baru (Okt 2026)"),
     (("shopee_orders", "tiktok_orders"), GEO_PARSER, "kolom wilayah pembeli"),
+    (("shopee_income",), 15, "biaya administrasi & pembayaran format income Shopee baru (2026)"),
 ]
 
 
