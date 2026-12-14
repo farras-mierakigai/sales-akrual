@@ -281,9 +281,9 @@ tr.tk-row{cursor:pointer}tr.tk-row:hover td{background:var(--bg2)}
     <div id="hrgBody" style="display:none">
       <div class="note" id="hrgNote"></div>
       <div class="hrg-chbar" id="hrgChBar"></div>
-      <div class="card"><h2>Asumsi</h2><div class="desc">Harga dihitung ulang langsung di browser saat asumsi diubah. <b>Laba bersih per unit</b> = harga jual − biaya marketplace − iklan − HPP. <b>Biaya marketplace</b> = 1 − neto/harga produk dari laporan penghasilan (komisi, biaya layanan/proses, afiliasi, ongkir & voucher yang ditanggung penjual, PPh), dibagi ke tiap produk menurut bruto order-nya; produk yang &lt; 30% bruto-nya sudah cair memakai rata-rata platform. <b>Iklan</b> = rata-rata % iklan per platform dari tab Iklan (bukan per produk — produk yang tidak diiklankan akan terlihat lebih rugi dari kenyataannya; ganti ke angka sendiri bila perlu).</div>
+      <div class="card"><h2>Asumsi</h2><div class="desc">Harga dihitung ulang langsung di browser saat asumsi diubah. <b>Laba setelah iklan per unit</b> = harga jual − biaya marketplace − iklan − HPP (sebelum opex). <b>Biaya marketplace</b> = 1 − neto/harga produk dari laporan penghasilan (komisi, biaya layanan/proses, afiliasi, ongkir & voucher yang ditanggung penjual, PPh), dibagi ke tiap produk menurut bruto order-nya; produk yang &lt; 30% bruto-nya sudah cair memakai rata-rata platform. <b>Iklan</b> = rata-rata % iklan per platform dari tab Iklan (bukan per produk — produk yang tidak diiklankan akan terlihat lebih rugi dari kenyataannya; ganti ke angka sendiri bila perlu).</div>
         <div class="filters" style="margin:0">
-          <label>Target laba bersih (% harga) <input type="number" id="hrgTarget" value="15" min="0" max="80" step="1" style="width:110px;font:inherit;padding:7px 10px;border:1px solid var(--line2);border-radius:6px"></label>
+          <label>Target laba setelah iklan (% harga) <input type="number" id="hrgTarget" value="15" min="0" max="80" step="1" style="width:110px;font:inherit;padding:7px 10px;border:1px solid var(--line2);border-radius:6px"></label>
           <label class="hrg-mp">Biaya iklan <select id="hrgAdsMode"><option value="actual">% aktual per platform</option><option value="custom">angka sendiri</option><option value="none">tanpa iklan</option></select></label>
           <label id="hrgAdsCustomL" style="display:none">Iklan (% harga) <input type="number" id="hrgAdsCustom" value="10" min="0" max="90" step="0.5" style="width:100px;font:inherit;padding:7px 10px;border:1px solid var(--line2);border-radius:6px"></label>
           <label>Pembulatan harga saran <select id="hrgRound"><option value="500">naik ke kelipatan 500</option><option value="1000">naik ke kelipatan 1.000</option><option value="900">akhiran …900</option><option value="1">tanpa pembulatan</option></select></label>
@@ -294,7 +294,7 @@ tr.tk-row{cursor:pointer}tr.tk-row:hover td{background:var(--bg2)}
       <div id="hrgMp">
       <div class="tiles" id="hrgTiles"></div>
       <div class="card"><h2>Biaya variabel per platform</h2><div class="desc">Persen dari harga jual, periode & filter di atas. Harga minimal agar tidak rugi = HPP ÷ (1 − total biaya variabel); harga target = HPP ÷ (1 − biaya variabel − target laba).</div><div class="tblwrap"><table id="tblHrgCh"></table></div></div>
-      <div class="card"><div class="row" style="justify-content:space-between"><div><h2>Harga per produk</h2><div class="desc">Satu baris = listing × item HPP × platform (varian dengan HPP berbeda dipisah). <b>Harga jual</b> = rata-rata bruto per unit setelah diskon penjual; <b>harga coret</b> = harga sebelum diskon. <b>Harga BEP</b> = harga terendah tanpa rugi; <b>harga target</b> = harga agar laba bersih = target. <b>Diskon maks</b> = diskon terbesar dari harga coret yang masih memenuhi target. Klik baris untuk simulasi harga, titik harga yang pernah dipakai, dan riwayat per bulan.</div></div><select id="hrgStatusF"><option value="">semua status</option><option value="rugi">Rugi</option><option value="tipis">Di bawah target</option><option value="sehat">Sesuai target</option><option value="promo">Ruang promo</option><option value="nohpp">Tanpa HPP</option></select></div><div class="tblwrap" style="max-height:70vh"><table id="tblHrg"></table></div></div>
+      <div class="card"><div class="row" style="justify-content:space-between"><div><h2>Harga per produk</h2><div class="desc">Satu baris = listing × item HPP × platform (varian dengan HPP berbeda dipisah). <b>Harga jual</b> = rata-rata bruto per unit setelah diskon penjual; <b>harga coret</b> = harga sebelum diskon. <b>Harga BEP</b> = harga terendah tanpa rugi; <b>harga target</b> = harga agar laba setelah iklan = target. <b>Diskon maks</b> = diskon terbesar dari harga coret yang masih memenuhi target. Klik baris untuk simulasi harga, titik harga yang pernah dipakai, dan riwayat per bulan.</div></div><select id="hrgStatusF"><option value="">semua status</option><option value="rugi">Rugi</option><option value="tipis">Di bawah target</option><option value="sehat">Sesuai target</option><option value="promo">Ruang promo</option><option value="nohpp">Tanpa HPP</option></select></div><div class="tblwrap" style="max-height:70vh"><table id="tblHrg"></table></div></div>
       <div class="card" id="hrgDetail" style="display:none"></div>
       </div>
     </div>
@@ -1073,7 +1073,7 @@ async function loadHarga(){
 function hrgOpt(){ return {t:Math.min(0.9,Math.max(0,+$('#hrgTarget').value||0)/100), mode:$('#hrgAdsMode').value, adsC:Math.max(0,+$('#hrgAdsCustom').value||0)/100, rnd:$('#hrgRound').value, minq:Math.max(0,+$('#hrgMinQty').value||0)}; }
 function hrgRound(x,rnd){ if(x==null||!isFinite(x)) return null; if(rnd==='1') return Math.ceil(x); if(rnd==='900'){ let v=Math.ceil(x/1000)*1000-100; if(v<x) v+=1000; return v; } return Math.ceil(x/(+rnd))*(+rnd); }
 function hrgCosts(r,o){ const mp=(r.mp_pct??(HRG.channels[r.channel]||{}).mp_pct??0)/100; const ad=o.mode==='none'?0:o.mode==='custom'?o.adsC:((r.ads_pct??0)/100); return {mp,ad,c:mp+ad}; }
-function hrgAt(h,r,x){ return x.hpp==null?null:h*(1-x.c)-x.hpp; }   // laba bersih per unit pada harga h
+function hrgAt(h,r,x){ return x.hpp==null?null:h*(1-x.c)-x.hpp; }   // laba setelah iklan per unit pada harga h
 function hrgCalc(r,o){
   const x=hrgCosts(r,o); x.hpp=r.hpp_unit; const h=r.harga;
   if(x.hpp==null){ x.status='nohpp'; return x; }
@@ -1142,7 +1142,7 @@ function renderHarga(){
     if(x.status!=='nohpp'){ laba+=x.laba*r.qty; if((x.status==='rugi'||x.status==='tipis')&&x.target_raw) upl+=(hrgAt(x.target_raw,r,x)-x.laba)*r.qty; } }
   const tl=(k,lbl)=>[lbl, fmt(cnt[k][0])+' baris', pct(bru?100*cnt[k][1]/bru:0)+' dari bruto ('+fmtJt(cnt[k][1])+')'];
   $('#hrgTiles').innerHTML=[
-    ['Laba bersih (estimasi)', fmtRp(laba), pct(bru?100*laba/bru:0)+' dari bruto · setelah HPP, marketplace, iklan'],
+    ['Laba setelah iklan (estimasi)', fmtRp(laba), pct(bru?100*laba/bru:0)+' dari bruto · setelah HPP, marketplace, iklan, sebelum opex'],
     tl('rugi','Rugi'), tl('tipis','Di bawah target '+pct(o.t*100)), [ 'Sesuai target / ruang promo', fmt(cnt.sehat[0]+cnt.promo[0])+' baris', pct(bru?100*(cnt.sehat[1]+cnt.promo[1])/bru:0)+' dari bruto · '+fmt(cnt.promo[0])+' punya ruang promo'],
     ['Potensi tambahan laba', fmtRp(upl), 'bila produk rugi & di bawah target dijual di harga target dengan qty yang sama (volume biasanya turun — uji bertahap)'],
     tl('nohpp','Tanpa HPP'),
@@ -1185,7 +1185,7 @@ function hrgSim(){
   const row=(k,a,b,f)=>`<tr><td class="l">${k}</td><td>${f(a)}</td><td><b>${f(b)}</b></td></tr>`;
   $('#tblHrgSim').innerHTML='<tr><th class="l"></th><th>Sekarang</th><th>Harga baru</th></tr>'+
     row('Harga jual',r.harga,h,fmtRp)+row('Diskon dari harga coret',r.harga_coret?1-r.harga/r.harga_coret:null,r.harga_coret?1-h/r.harga_coret:null,v=>v==null?'–':pct(v*100))+
-    row('Biaya marketplace + iklan',r.harga*x.c,h*x.c,fmtRp)+row('HPP',x.hpp,x.hpp,fmtRp)+row('Laba bersih / unit',l0,l1,fmtRp)+row('Margin',r.harga?l0/r.harga:0,h?l1/h:0,v=>pct(v*100))+
+    row('Biaya marketplace + iklan',r.harga*x.c,h*x.c,fmtRp)+row('HPP',x.hpp,x.hpp,fmtRp)+row('Laba setelah iklan / unit',l0,l1,fmtRp)+row('Margin',r.harga?l0/r.harga:0,h?l1/h:0,v=>pct(v*100))+
     row(`Laba total di qty yang sama (${fmt(r.qty)})`,T0,T1,fmtRp);
   let n;
   if(l1<=0) n='Di harga ini tiap unit rugi — menambah volume justru menambah rugi.';
@@ -1307,7 +1307,7 @@ function offTable(){
   const cnt={}; let lab=0, n=0; for(const {x} of rows){ cnt[x.status]=(cnt[x.status]||0)+1; if(x.P){ lab+=x.margin; n++; } }
   $('#offTiles').innerHTML=[
     ['Item di master HPP', fmt(rows.length), fmt(Object.keys(c.prices).length)+' punya harga '+c.name+' sendiri'],
-    ['Rata-rata margin', n?pct(100*lab/n):'–', 'laba bersih per unit ÷ harga, '+fmt(n)+' item berharga'],
+    ['Rata-rata margin', n?pct(100*lab/n):'–', 'laba setelah iklan per unit ÷ harga, '+fmt(n)+' item berharga'],
     ['Rugi', fmt(cnt.rugi||0)+' item', 'harga < BEP'],
     ['Zona fee naik', fmt(cnt.zona||0)+' item', 'harga di rentang yang bersihnya lebih kecil dari batas tingkatan'],
     ['Di bawah target '+pct(o.t*100), fmt(cnt.tipis||0)+' item', fmt((cnt.sehat||0)+(cnt.promo||0))+' item sesuai target'],
