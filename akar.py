@@ -38,8 +38,10 @@ ATTR_MAP = {
 FEE_KEYS = {SHOPEE: {"biaya_admin", "biaya_proses", "biaya_xtra", "biaya_layanan", "komisi_ams", "promosi_lain", "biaya_lainnya", "pph22"},
             TIKTOK: {"komisi_platform", "komisi_dinamis", "biaya_proses", "afiliasi", "ongkir_net", "pph22", "biaya_lainnya"}}
 
-NOTE_TIKTOK = ("TikTok dari Akar: jumlah order dan qty per SKU ikut menghitung order yang dibatalkan setelah dibayar; "
-               "Tokopedia tergabung di TikTok. Nilai penjualan dari Laporan Marketplace Akar (tanpa order batal).")
+NOTE_TIKTOK = ("TikTok dari Akar: nilai penjualan dari Laporan Marketplace Akar (tanpa order batal). Qty, HPP, dan jumlah order TikTok "
+               "adalah ESTIMASI: Akar menghitung order yang dibatalkan setelah dibayar sebagai terjual, jadi qty tiap SKU = nilai penjualan SKU "
+               "÷ harga per unit SKU itu di file bulan terakhir (SKU tanpa riwayat harga memakai faktor koreksi rata-rata). Diuji pada Okt 2026 "
+               "Caisar: qty 1.335 vs file 1.333, HPP +1,0%. Tokopedia tergabung di TikTok.")
 
 
 class AkarError(Exception):
@@ -141,8 +143,14 @@ def fetch_month(api_key, acc, platform, month):
         try:
             allr = _sku_pages(api_key, acc, d0, d1, "all")
             canc = _sku_pages(api_key, acc, d0, d1, "cancelled")
+            ret = _sku_pages(api_key, acc, d0, d1, "returned")
         except AkarError as e:
-            allr, canc, note = [], [], f"rincian SKU tidak tersedia ({e})"
+            allr, canc, ret, note = [], [], [], f"rincian SKU tidak tersedia ({e})"
+        rt = {}
+        for r in ret:          # retur keluar dari qty terjual (sama dengan aturan file)
+            k = str(r.get("sku") or "")
+            x = rt.setdefault(k, [0.0, 0.0, 0])
+            x[0] += float(r.get("total_qty") or 0); x[1] += float(r.get("gross_sales") or 0); x[2] += int(r.get("order_count") or 0)
         c = {}
         for r in canc:
             k = str(r.get("sku") or "")
@@ -155,8 +163,9 @@ def fetch_month(api_key, acc, platform, month):
             x["qa"] += float(r.get("total_qty") or 0); x["ga"] += float(r.get("gross_sales") or 0); x["oa"] += int(r.get("order_count") or 0)
         for k, x in seen.items():
             qb, gb, ob = c.get(k, (0.0, 0.0, 0))
-            skus.append(dict(platform=platform, sku=k, nama=x["nama"], qty=max(x["qa"] - qb, 0.0), gross=max(x["ga"] - gb, 0.0),
-                             orders=max(x["oa"] - ob, 0), qty_batal=qb, gross_batal=gb, orders_batal=ob))
+            qr, gr, orr = rt.get(k, (0.0, 0.0, 0))
+            skus.append(dict(platform=platform, sku=k, nama=x["nama"], qty=max(x["qa"] - qb - qr, 0.0), gross=max(x["ga"] - gb - gr, 0.0),
+                             orders=max(x["oa"] - ob - orr, 0), qty_batal=qb, gross_batal=gb, orders_batal=ob))
     return mrow, skus, note
 
 
@@ -299,10 +308,35 @@ def sku_frame(toko, O, S):
             if (p, k) in ref.index:
                 S.iat[i, S.columns.get_loc("product")] = ref.loc[(p, k), "product"]
                 S.iat[i, S.columns.get_loc("variation")] = ref.loc[(p, k), "variation"]
+    S["qty_raw"], S["faktor"] = S["qty"], 1.0
+    tt = S["platform"] == TIKTOK
+    if tt.any():
+        _estimate_tiktok(S, O)
     H = hppmod.apply(S[["product", "sku"]].assign(sku=S["sku"].astype(str)), toko)
     S["hpp_unit"] = H["hpp_unit"].values if "hpp_unit" in H else 0.0
     S["hpp_item"] = H["hpp_item"].values if "hpp_item" in H else None
     return S
+
+
+def _estimate_tiktok(S, O):
+    """Qty TikTok dari Akar ikut menghitung order batal-setelah-bayar (nilainya tidak ikut). Qty diestimasi = nilai SKU ÷ harga
+    per unit SKU itu di bulan file terakhir sebelum bulan tsb; SKU tanpa harga → qty Akar × faktor rata-rata bulan itu."""
+    T = O[(O["platform"] == TIKTOK) & (~O["is_batal"]) & (~O["is_retur"]) & (O["qty"] > 0)] if len(O) else O
+    for m in sorted(set(S.loc[S["platform"] == TIKTOK, "month"])):
+        idx = S.index[(S["platform"] == TIKTOK) & (S["month"] == m)]
+        price = {}
+        if len(T):
+            h = T[T["month"] < m].groupby(["sku", "month"]).agg(q=("qty", "sum"), b=("bruto", "sum")).reset_index()
+            h = h[h["q"] > 0].sort_values("month").drop_duplicates("sku", keep="last")
+            price = dict(zip(h["sku"].astype(str), h["b"] / h["q"]))
+        est = {i: S.at[i, "gross"] / price[str(S.at[i, "sku"])] for i in idx if price.get(str(S.at[i, "sku"]))}
+        raw = sum(S.at[i, "qty"] for i in est)
+        fac = (sum(est.values()) / raw) if raw else 1.0
+        for i in idx:
+            q = est.get(i, S.at[i, "qty"] * fac)
+            S.at[i, "qty"] = round(q, 1)
+            S.at[i, "orders"] = round(S.at[i, "orders"] * fac)
+            S.at[i, "faktor"] = fac
 
 
 _ZERO = ("pesanan_masuk", "pesanan_batal", "nilai_batal", "nilai_masuk", "pesanan_terjual", "qty_terjual", "bruto", "belum_bayar",
@@ -387,12 +421,15 @@ def merge_monthly(res, M, S, use, platform="all", m_from=None, m_to=None, ads=No
                 r[k] = 0.0
             rows[m] = r
         gross = float(mm["gross"].sum()); retur = -float(mm["retur"].sum()); biaya = float(mm["biaya"].sum())
+        fac = float(ss["faktor"].iloc[0]) if p == TIKTOK and len(ss) and "faktor" in ss else 1.0
+        orders = int(round(float(mm["orders"].sum()) * fac))
+        cancelled = int(mm["cancelled_count"].sum()) + int(mm["orders"].sum()) - orders
         bruto = gross - retur
         r["pesanan_masuk"] += int(mm["orders"].sum() + mm["cancelled_count"].sum())
-        r["pesanan_batal"] += int(mm["cancelled_count"].sum())
+        r["pesanan_batal"] += cancelled
         r["nilai_batal"] += float(mm["cancelled_sales"].sum())
         r["nilai_masuk"] += gross + float(mm["cancelled_sales"].sum())
-        r["pesanan_terjual"] += int(mm["orders"].sum())
+        r["pesanan_terjual"] += orders
         r["retur_nilai"] += retur
         r["bruto"] += bruto
         r["harga_awal"] += gross
@@ -413,7 +450,7 @@ def merge_monthly(res, M, S, use, platform="all", m_from=None, m_to=None, ads=No
                     mapped += float(v or 0)
         r["total_potongan"] += mapped
         r["bruto_income"] += bruto
-        r["order_settled"] += int(mm["orders"].sum())
+        r["order_settled"] += orders
         r["est_neto"] += bruto + biaya
         basis = f"{p}: dari Akar (bruto + potongan bulan dana cair)"
         r["est_basis"] = "; ".join(x for x in (r.get("est_basis"), basis) if x)

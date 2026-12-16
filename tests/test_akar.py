@@ -165,7 +165,24 @@ def test_file_full_rule():
     assert akar.file_full([dict(kind="shopee_orders", orders_from="2026-10-02", orders_to="2026-10-30")], "Shopee", "2026-10")   # toleransi 1 hari
 
 
+def test_tiktok_estimate():
+    O = pd.DataFrame([dict(platform="TikTok", month="2026-09", sku="A", qty=2.0, bruto=200.0, is_batal=False, is_retur=False),
+                      dict(platform="TikTok", month="2026-08", sku="B", qty=1.0, bruto=50.0, is_batal=False, is_retur=False),
+                      dict(platform="TikTok", month="2026-09", sku="B", qty=9.0, bruto=900.0, is_batal=True, is_retur=False)])
+    S = pd.DataFrame([dict(platform="TikTok", month="2026-10", sku="A", qty=15.0, gross=1000.0, orders=15),
+                      dict(platform="TikTok", month="2026-10", sku="B", qty=5.0, gross=150.0, orders=5),
+                      dict(platform="TikTok", month="2026-10", sku="C", qty=8.0, gross=10.0, orders=8),
+                      dict(platform="Shopee", month="2026-10", sku="A", qty=7.0, gross=700.0, orders=7)])
+    S["qty_raw"], S["faktor"] = S["qty"], 1.0
+    akar._estimate_tiktok(S, O)
+    q = dict(zip(zip(S.platform, S.sku), S.qty))
+    assert q[("TikTok", "A")] == 10 and q[("TikTok", "B")] == 3        # harga terakhir non-batal: A 100, B 50 (Agustus)
+    assert q[("TikTok", "C")] == 5.2                                    # tanpa harga → 8 × (13/20)
+    assert q[("Shopee", "A")] == 7                                      # Shopee tidak disentuh
+
+
 if __name__ == "__main__":
     test_file_full_rule()
+    test_tiktok_estimate()
     test_akar_flow()
     print("ok")
