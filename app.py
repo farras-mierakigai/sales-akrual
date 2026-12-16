@@ -33,7 +33,7 @@ import akar as akarmod
 ROOT = os.path.dirname(os.path.abspath(__file__))
 app = FastAPI(title="Sales Akrual", docs_url=None, redoc_url=None, openapi_url=None)
 NO_STORE = {"Cache-Control": "no-store, max-age=0"}
-PUBLIC_PATHS = {"/", "/mkg-token.css", "/login", "/api/login", "/api/login-config", "/auth/google", "/auth/google/callback", "/favicon.ico", "/healthz",
+PUBLIC_PATHS = {"/", "/mkg-token.css", "/logo-mkg.png", "/login", "/api/login", "/api/login-config", "/auth/google", "/auth/google/callback", "/favicon.ico", "/healthz",
                 "/privacy", "/terms", "/daftar", "/daftar/lengkapi", "/api/signup/pending", "/api/signup/complete",
                 "/undangan", "/api/undangan", "/api/undangan/terima", "/api/undangan/tolak"}
 OAUTH_COOKIE = "sa_oauth"
@@ -683,9 +683,17 @@ def mkg_token():
                         headers={"Cache-Control": "public, max-age=86400"})
 
 
+@app.get("/logo-mkg.png")
+def logo_mkg():
+    # simbol logo Mierakigai (dipotong dari file logo asli)
+    return FileResponse(os.path.join(ROOT, "static", "logo-mkg.png"), media_type="image/png",
+                        headers={"Cache-Control": "public, max-age=86400"})
+
+
 @app.get("/favicon.ico")
 def favicon():
-    return Response(status_code=204)
+    return FileResponse(os.path.join(ROOT, "static", "favicon.png"), media_type="image/png",
+                        headers={"Cache-Control": "public, max-age=86400"})
 
 
 @app.get("/privacy")

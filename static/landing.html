@@ -10,6 +10,7 @@
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://apps.mierakigai.com/">
 <link rel="stylesheet" href="/mkg-token.css">
+<link rel="icon" href="/favicon.ico" type="image/png">
 <style>
 :root{--bg:var(--mkg-latar);--panel:var(--mkg-permukaan);--bg2:var(--mkg-permukaan-2);--lav:var(--mkg-aksen-lembut);--ink:var(--mkg-tinta);--ink2:var(--mkg-tinta-2);--muted:var(--mkg-redup);--line:var(--mkg-garis);--line2:var(--mkg-garis);--orange:var(--mkg-aksen);--purple:var(--mkg-aksen);--purple-dk:var(--mkg-tinta);--teal:var(--mkg-grafik-2);--good:var(--mkg-status-sesuai);--warn:var(--mkg-status-waspada);--bad:var(--mkg-status-bawah);--radius:var(--mkg-sudut-sedang);--shadow:none} /* sistem desain Mierakigai v3, sama dengan livereport.mierakigai.com */
 *{box-sizing:border-box}
@@ -20,7 +21,7 @@ a{color:var(--purple)}
 .wrap{max-width:1080px;margin:0 auto;padding:0 20px;min-width:0}
 header{position:sticky;top:0;background:rgba(255,255,255,.92);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);z-index:5}
 .nav{display:flex;align-items:center;gap:14px;min-height:64px;padding:8px 0}
-.logo{flex:none;width:36px;height:36px;border-radius:8px;background:var(--purple-dk);display:grid;place-items:center;color:#fff;font-weight:600;font-size:11px}
+.logo{flex:none;height:32px;width:auto;display:block}
 .brand{font-weight:600;font-size:17px;white-space:nowrap;line-height:1.15}
 .brand small{display:block;font-weight:500;font-size:11px;color:var(--muted);margin-top:0}
 .nav .sp{flex:1}
@@ -115,7 +116,7 @@ footer a{color:var(--ink2);text-decoration:none}
 </head>
 <body>
 <header><div class="wrap nav">
-  <div class="logo">MKG</div><div class="brand">Sales Akrual<small>by Mierakigai</small></div>
+  <img class="logo" src="/logo-mkg.png" alt="Mierakigai"><div class="brand">Sales Akrual<small>by Mierakigai</small></div>
   <div class="sp"></div>
   <a class="link hide" href="#fitur">Fitur</a><a class="link hide" href="#cara">Cara kerja</a><a class="link hide" href="#faq">FAQ</a>
   <a class="link" href="/login">Masuk</a>
