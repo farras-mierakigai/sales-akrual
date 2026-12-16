@@ -33,7 +33,7 @@ import akar as akarmod
 ROOT = os.path.dirname(os.path.abspath(__file__))
 app = FastAPI(title="Sales Akrual", docs_url=None, redoc_url=None, openapi_url=None)
 NO_STORE = {"Cache-Control": "no-store, max-age=0"}
-PUBLIC_PATHS = {"/", "/login", "/api/login", "/api/login-config", "/auth/google", "/auth/google/callback", "/favicon.ico", "/healthz",
+PUBLIC_PATHS = {"/", "/mkg-token.css", "/login", "/api/login", "/api/login-config", "/auth/google", "/auth/google/callback", "/favicon.ico", "/healthz",
                 "/privacy", "/terms", "/daftar", "/daftar/lengkapi", "/api/signup/pending", "/api/signup/complete",
                 "/undangan", "/api/undangan", "/api/undangan/terima", "/api/undangan/tolak"}
 OAUTH_COOKIE = "sa_oauth"
@@ -58,7 +58,7 @@ SECURITY_HEADERS = {
     "Referrer-Policy": "strict-origin-when-cross-origin",
     "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=()",
     "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; "
-                               "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; "
+                               "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; "
                                "img-src 'self' data: blob: https://*.googleusercontent.com; connect-src 'self'; "
                                "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'",
 }
@@ -674,6 +674,13 @@ def index(request: Request):
         return FileResponse(os.path.join(ROOT, "static", "index.html"), headers=NO_STORE)
     # pengunjung yang belum masuk → landing page produk
     return FileResponse(os.path.join(ROOT, "static", "landing.html"), headers=NO_STORE)
+
+
+@app.get("/mkg-token.css")
+def mkg_token():
+    # token desain Mierakigai v3 (warna, huruf Geist tertanam) — salinan dari livereport.mierakigai.com/static/mkg-token.css
+    return FileResponse(os.path.join(ROOT, "static", "mkg-token.css"), media_type="text/css",
+                        headers={"Cache-Control": "public, max-age=86400"})
 
 
 @app.get("/favicon.ico")
