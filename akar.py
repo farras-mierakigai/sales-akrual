@@ -51,7 +51,8 @@ def call(api_key, op, params, tries=3):
     last = None
     for i in range(tries):
         req = urllib.request.Request(BASE + op, data=body, method="POST",
-                                     headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json"})
+                                     headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json",
+                                              "User-Agent": "sales-akrual/1.0"})   # UA bawaan Python diblokir (403)
         try:
             with urllib.request.urlopen(req, timeout=120) as r:
                 d = json.loads(r.read())
