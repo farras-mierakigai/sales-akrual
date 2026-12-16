@@ -261,6 +261,55 @@ app_user = Table(
     Column("lock_until", Integer, nullable=False, default=0),   # epoch: akun dikunci sampai waktu ini (0 = tidak)
 )
 
+
+# sumber data Akar (akarpartner.com Open API): satu kunci per toko, data ringkasan per akun marketplace × bulan.
+# Bukan baris order — Akar tidak memberi nomor order/pembeli lengkap; dipakai untuk bulan yang tidak tertutup file export.
+akar_link = Table(
+    "akar_link", meta,
+    Column("toko_id", Integer, ForeignKey("toko.id", ondelete="CASCADE"), primary_key=True),
+    Column("api_key", Text, nullable=False, default=""),
+    Column("accounts", Text, nullable=False, default="[]"),     # JSON [{id, nama, platform, aktif}]
+    Column("last_sync", DateTime),
+    Column("last_error", Text, nullable=False, default=""),
+)
+
+akar_month = Table(
+    "akar_month", meta,
+    Column("id", Integer, primary_key=True),
+    Column("toko_id", Integer, ForeignKey("toko.id", ondelete="CASCADE"), nullable=False),
+    Column("account_id", Integer, nullable=False),
+    Column("platform", String(16), nullable=False),
+    Column("month", String(7), nullable=False),
+    Column("gross", Float, nullable=False, default=0.0),        # penjualan kotor tidak batal (Laporan Marketplace)
+    Column("orders", Integer, nullable=False, default=0),
+    Column("cancelled_count", Integer, nullable=False, default=0),
+    Column("cancelled_sales", Float, nullable=False, default=0.0),
+    Column("retur", Float, nullable=False, default=0.0),        # negatif
+    Column("dana", Float, nullable=False, default=0.0),
+    Column("biaya", Float, nullable=False, default=0.0),        # negatif, menurut bulan dana cair
+    Column("biaya_by_attr", Text, nullable=False, default="{}"),
+    Column("synced_at", DateTime, nullable=False),
+    UniqueConstraint("toko_id", "account_id", "month", name="uq_akar_month"),
+)
+
+akar_sku = Table(
+    "akar_sku", meta,
+    Column("id", Integer, primary_key=True),
+    Column("toko_id", Integer, ForeignKey("toko.id", ondelete="CASCADE"), nullable=False),
+    Column("account_id", Integer, nullable=False),
+    Column("platform", String(16), nullable=False),
+    Column("month", String(7), nullable=False),
+    Column("sku", Text, nullable=False),
+    Column("nama", Text, nullable=False, default=""),
+    Column("qty", Float, nullable=False, default=0.0),          # tidak batal
+    Column("gross", Float, nullable=False, default=0.0),
+    Column("orders", Integer, nullable=False, default=0),
+    Column("qty_batal", Float, nullable=False, default=0.0),
+    Column("gross_batal", Float, nullable=False, default=0.0),
+    Column("orders_batal", Integer, nullable=False, default=0),
+    Index("ix_akar_sku_toko", "toko_id", "month"),
+)
+
 USER_EXTRA_COLS = ("workspace_id", "email", "google_sub", "display_name", "picture", "fail_n", "lock_until")
 
 
@@ -403,7 +452,8 @@ def delete_toko(name):
         tid = toko_id(cx, name)
         if tid is None:
             return False
-        for t in (order_line, income_line, adjustment_line, unsettled_line, upload, hpp_item, hpp_map, ads_channel, ads_month):
+        for t in (order_line, income_line, adjustment_line, unsettled_line, upload, hpp_item, hpp_map, ads_channel, ads_month,
+                  akar_link, akar_month, akar_sku):
             cx.execute(delete(t).where(t.c.toko_id == tid))
         cx.execute(delete(toko).where(toko.c.id == tid))
     return True
@@ -611,6 +661,87 @@ def load_frames(name):
         files.append(m)
     return O, I, A, U, files
 
+
+
+# ---------------------------------------------------------------- sumber Akar
+
+def akar_link_get(name):
+    """→ dict(api_key, accounts=[...], last_sync, last_error) atau None."""
+    with engine().connect() as cx:
+        tid = toko_id(cx, name)
+        if tid is None:
+            return None
+        r = cx.execute(select(akar_link).where(akar_link.c.toko_id == tid)).mappings().first()
+    if r is None:
+        return None
+    try:
+        acc = json.loads(r["accounts"] or "[]")
+    except ValueError:
+        acc = []
+    return dict(api_key=r["api_key"] or "", accounts=acc, last_sync=str(r["last_sync"] or "")[:16], last_error=r["last_error"] or "")
+
+
+def akar_link_save(name, api_key=None, accounts=None, last_sync=None, last_error=None):
+    with engine().begin() as cx:
+        tid = toko_id(cx, name)
+        if tid is None:
+            raise KeyError(name)
+        cur = cx.execute(select(akar_link).where(akar_link.c.toko_id == tid)).mappings().first()
+        vals = {}
+        if api_key is not None:
+            vals["api_key"] = api_key
+        if accounts is not None:
+            vals["accounts"] = json.dumps(accounts, ensure_ascii=False)
+        if last_sync is not None:
+            vals["last_sync"] = last_sync
+        if last_error is not None:
+            vals["last_error"] = last_error
+        if cur is None:
+            cx.execute(insert(akar_link).values(toko_id=tid, **{"api_key": "", "accounts": "[]", "last_error": "", **vals}))
+        elif vals:
+            cx.execute(update(akar_link).where(akar_link.c.toko_id == tid).values(**vals))
+        bump(cx, tid)
+
+
+def akar_link_delete(name):
+    with engine().begin() as cx:
+        tid = toko_id(cx, name)
+        if tid is None:
+            return
+        for t in (akar_link, akar_month, akar_sku):
+            cx.execute(delete(t).where(t.c.toko_id == tid))
+        bump(cx, tid)
+
+
+def akar_store(name, account_id, month, mrow, sku_rows):
+    """Ganti data satu akun × bulan (ringkasan + per SKU)."""
+    now = dt.datetime.now()
+    with engine().begin() as cx:
+        tid = toko_id(cx, name)
+        if tid is None:
+            raise KeyError(name)
+        for t in (akar_month, akar_sku):
+            cx.execute(delete(t).where(t.c.toko_id == tid, t.c.account_id == account_id, t.c.month == month))
+        if mrow is not None:
+            cx.execute(insert(akar_month).values(toko_id=tid, account_id=account_id, month=month, synced_at=now, **mrow))
+        if sku_rows:
+            cx.execute(insert(akar_sku), [dict(toko_id=tid, account_id=account_id, month=month, **r) for r in sku_rows])
+        bump(cx, tid)
+
+
+def akar_load(name):
+    """→ (months DataFrame, sku DataFrame) untuk akun yang aktif di sambungan toko."""
+    link = akar_link_get(name)
+    if not link:
+        return pd.DataFrame(), pd.DataFrame()
+    aktif = [a["id"] for a in link["accounts"] if a.get("aktif", True)]
+    if not aktif:
+        return pd.DataFrame(), pd.DataFrame()
+    with engine().connect() as cx:
+        tid = toko_id(cx, name)
+        M = pd.read_sql(select(akar_month).where(akar_month.c.toko_id == tid, akar_month.c.account_id.in_(aktif)), cx)
+        S = pd.read_sql(select(akar_sku).where(akar_sku.c.toko_id == tid, akar_sku.c.account_id.in_(aktif)), cx)
+    return M, S
 
 # ---------------------------------------------------------------- HPP
 

@@ -28,6 +28,7 @@ import hpp as hppmod
 import ads as adsmod
 import parsers
 import fastcache
+import akar as akarmod
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 app = FastAPI(title="Sales Akrual", docs_url=None, redoc_url=None, openapi_url=None)
@@ -833,25 +834,129 @@ def api_summary(toko: str, platform: str = "all", m_from: Optional[str] = None, 
 
 def summary_data(toko, platform="all", m_from=None, m_to=None, d_from=None, d_to=None):
     O, I, A, files, raw = get_data(toko)
+    # bulan yang tidak tertutup file pesanan → angka dari Akar (lihat akar.py); baris file bulan itu dibuang
+    AM, AS, ause = akarmod.plan(toko, files)
+    AS = akarmod.sku_frame(toko, O, AS) if ause else AS
+    O, I = akarmod.drop_planned(O, I, ause)
     O, I = analysis.filter_dates(O, I, d_from, d_to)
     U = raw.get("unsettled")
     ADS = adsmod.load(toko)
     res = analysis.monthly(O, I, platform, m_from, m_to, U, ADS, d_from, d_to)
-    res["breakdown"] = analysis.breakdowns(O, I, platform, m_from, m_to, top=None)
+    res = akarmod.merge_monthly(res, AM, AS, ause, platform, m_from, m_to, ADS, d_from, d_to)
+    res["breakdown"] = akarmod.merge_products(analysis.breakdowns(O, I, platform, m_from, m_to, top=None), AS, ause,
+                                              platform, m_from, m_to, d_from, d_to)
     res["unsettled_status"] = analysis.unsettled_by_status(O, I, platform, m_from, m_to, U)
     res["adjustments"] = analysis.adjustments(A, m_from, m_to) if platform in ("all", "tiktok", "tiktok_all", "tokopedia") else []
     res["reconcile"] = analysis.reconcile(analysis._channel_filter(O, platform), analysis._channel_filter(I, platform))
-    res["all_months"] = sorted(O["month"].dropna().unique()) if len(O) else []
+    res["all_months"] = sorted(set(O["month"].dropna().unique() if len(O) else []) | {m for _, m in ause})
+    lk = db.akar_link_get(toko)
+    res["akar"] = dict(months=sorted(f"{p} {m}" for p, m in ause), last_sync=(lk or {}).get("last_sync", ""),
+                       tiktok_note=akarmod.NOTE_TIKTOK) if ause else None
     res["files"] = files
     # per-platform: total untuk tab ringkasan + bruto per bulan untuk grafik per channel (dulu 3 request summary tambahan)
     res["by_platform"] = {}
     res["by_platform_months"] = {}
     for p in ("shopee", "tiktok", "tokopedia"):
-        mp = analysis.monthly(O, I, p, m_from, m_to, U, ADS, d_from, d_to)
+        mp = akarmod.merge_monthly(analysis.monthly(O, I, p, m_from, m_to, U, ADS, d_from, d_to), AM, AS, ause, p, m_from, m_to, ADS, d_from, d_to)
         if mp["totals"]:
             res["by_platform"][p] = mp["totals"]
             res["by_platform_months"][p] = {r["month"]: r["bruto"] for r in mp["rows"]}
     return res
+
+
+# ---------------------------------------------------------------- sumber Akar (akarpartner.com Open API)
+
+def _akar_status(toko):
+    lk = db.akar_link_get(toko)
+    M, S = db.akar_load(toko) if lk else (None, None)
+    stored = []
+    if M is not None and len(M):
+        for (p, m), g in M.groupby(["platform", "month"]):
+            stored.append(dict(platform=p, month=m, gross=float(g["gross"].sum()), orders=int(g["orders"].sum()),
+                               sku=int(((S["platform"] == p) & (S["month"] == m)).sum()) if len(S) else 0))
+    files = get_data(toko)[3]
+    for r in stored:
+        r["dipakai"] = not akarmod.file_full(files, r["platform"], r["month"])
+    if not lk:
+        return dict(linked=False, stored=stored)
+    k = lk["api_key"]
+    return dict(linked=bool(k), key_hint=(k[:8] + "…" + k[-4:]) if k else "", accounts=lk["accounts"],
+                last_sync=lk["last_sync"], last_error=lk["last_error"], stored=sorted(stored, key=lambda r: (r["month"], r["platform"])))
+
+
+@app.get("/api/akar")
+def api_akar(toko: str):
+    if toko not in analysis.list_toko():
+        raise HTTPException(404, f"toko '{toko}' tidak ada")
+    return _akar_status(toko)
+
+
+class AkarIn(BaseModel):
+    toko: str
+    api_key: Optional[str] = None
+    aktif: Optional[List[int]] = None
+
+
+@app.post("/api/akar")
+def api_akar_save(body: AkarIn, request: Request):
+    require_admin(request)
+    if body.toko not in analysis.list_toko():
+        raise HTTPException(404, f"toko '{body.toko}' tidak ada")
+    lk = db.akar_link_get(body.toko) or dict(api_key="", accounts=[])
+    key = (body.api_key or "").strip()
+    if key:
+        if not key.startswith("akr_"):
+            raise HTTPException(400, "kunci Open API Akar diawali akr_")
+        try:
+            acc = akarmod.discover(key, lk["accounts"])
+        except akarmod.AkarError as e:
+            raise HTTPException(400, f"kunci ditolak Akar: {e}")
+        db.akar_link_save(body.toko, api_key=key, accounts=acc, last_error="")
+        lk = db.akar_link_get(body.toko)
+    if body.aktif is not None:
+        acc = [dict(a, aktif=a["id"] in set(body.aktif) and a.get("didukung", True)) for a in lk["accounts"]]
+        db.akar_link_save(body.toko, accounts=acc)
+    return _akar_status(body.toko)
+
+
+@app.delete("/api/akar")
+def api_akar_delete(toko: str, request: Request):
+    require_admin(request)
+    db.akar_link_delete(toko)
+    return dict(ok=True)
+
+
+class AkarSyncIn(BaseModel):
+    toko: str
+    m_from: Optional[str] = None
+    m_to: Optional[str] = None
+
+
+_akar_lock = threading.Lock()
+
+
+@app.post("/api/akar/sync")
+def api_akar_sync(body: AkarSyncIn):
+    if body.toko not in analysis.list_toko():
+        raise HTTPException(404, f"toko '{body.toko}' tidak ada")
+    months = None
+    if body.m_from or body.m_to:
+        a = body.m_from or body.m_to
+        b = body.m_to or akarmod.default_months(1)[0]
+        if a > b:
+            a, b = b, a
+        months = akarmod.month_list(a, b)
+        if len(months) > 24:
+            raise HTTPException(400, "paling banyak 24 bulan sekali tarik")
+    if not _akar_lock.acquire(blocking=False):
+        raise HTTPException(409, "penarikan Akar lain sedang berjalan, coba lagi sebentar")
+    try:
+        log = akarmod.sync(body.toko, months)
+    except akarmod.AkarError as e:
+        raise HTTPException(400, f"gagal menarik dari Akar: {e}")
+    finally:
+        _akar_lock.release()
+    return dict(log=log, status=_akar_status(body.toko))
 
 
 @app.get("/api/produk.xlsx")
@@ -1357,9 +1462,26 @@ def _cli(argv):
     """python3 app.py adduser <nama> [--admin] | passwd <nama> | users | export-arsip (tulis hpp/ads JSON ke folder arsip)
     | mail-dns (record DNS pengirim email: DKIM/SPF/DMARC) | mail-test <email> (kirim email percobaan)
     | tiket (daftar tiket) | tiket <id> (isi tiket + path lampiran) | tiket-balas <id> <teks> (balas sebagai Tim Sales Akrual)
-    | tiket-status <id> open|answered|closed | reingest [toko] (parse ulang file yang diproses parser lama: kolom pembeli, wilayah, refund TikTok; semua workspace)"""
+    | tiket-status <id> open|answered|closed | akar-sync [toko] (tarik ulang data Akar 3 bulan terakhir; semua workspace) | reingest [toko] (parse ulang file yang diproses parser lama: kolom pembeli, wilayah, refund TikTok; semua workspace)"""
     import getpass
     cmd = argv[0]
+    if cmd == "akar-sync":
+        # dipanggil cron harian di VPS: tarik ulang 3 bulan terakhir untuk semua toko yang punya kunci Akar
+        only = argv[1] if len(argv) > 1 else None
+        for ws in db.ws_list_all():
+            db.set_ws(ws["id"])
+            for t in db.list_toko():
+                if only and t != only:
+                    continue
+                lk = db.akar_link_get(t)
+                if not lk or not lk["api_key"]:
+                    continue
+                try:
+                    log = akarmod.sync(t)
+                    print(f"[ws {ws['id']}] {t}: {len(log)} akun×bulan ditarik")
+                except akarmod.AkarError as e:
+                    print(f"[ws {ws['id']}] {t}: GAGAL {e}")
+        return
     if cmd == "reingest":
         only = argv[1] if len(argv) > 1 else None
         for ws in db.ws_list_all():

@@ -25,7 +25,7 @@ import db
 
 DIR = os.path.join(analysis.DATA, ".cache")
 _ROOT = os.path.dirname(os.path.abspath(__file__))
-_CODE_FILES = ("analysis.py", "audit.py", "hpp.py", "ads.py", "parsers.py", "app.py", "fastcache.py")
+_CODE_FILES = ("akar.py", "analysis.py", "audit.py", "hpp.py", "ads.py", "parsers.py", "app.py", "fastcache.py")
 FRAMES_MEM = int(os.environ.get("SA_FRAMES_MEM") or 1)         # berapa toko yang datanya ditahan di memori
 FRAMES_IDLE = int(os.environ.get("SA_FRAMES_IDLE") or 6 * 3600)   # detik tanpa dipakai → data toko dilepas dari memori
 RESULTS_MEM = int(os.environ.get("SA_RESULTS_MEM_MB") or 256) * 2**20   # total byte hasil JSON di memori (sisanya dibaca dari disk)

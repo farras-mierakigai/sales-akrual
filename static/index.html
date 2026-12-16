@@ -186,6 +186,7 @@ tr.tk-row{cursor:pointer}tr.tk-row:hover td{background:var(--bg2)}
     <div id="ringkasEmpty" class="empty">Pilih toko lalu klik <b>Hitung</b>. Belum punya toko? Buka tab <b>Data & file</b>.</div>
     <div id="ringkasBody" style="display:none">
       <div class="note" id="periodNote" style="border-left-color:var(--orange)"></div>
+      <div class="note" id="akarNote" style="display:none;border-left-color:var(--purple)"></div>
       <div class="tiles" id="tiles"></div>
       <div class="note" id="noteSettle"></div>
       <div class="grid2">
@@ -405,6 +406,14 @@ tr.tk-row{cursor:pointer}tr.tk-row:hover td{background:var(--bg2)}
       <div class="row"><input type="text" id="scanPath" value="~/Downloads" style="min-width:300px"><button id="btnScan">Scan</button><label style="font-size:11px;color:var(--ink2);font-weight:600;text-transform:uppercase;letter-spacing:.04em;display:flex;flex-direction:column;gap:4px">Salin ke toko <select id="scanToko" style="min-width:180px"></select></label><button class="primary" id="btnImport" disabled>Salin yang dicentang</button><span class="small" id="scanInfo"></span></div>
       <div class="tblwrap" style="max-height:340px;margin-top:10px"><table id="tblScan" class="filelist"></table></div>
     </div>
+    <div class="card" id="akarCard">
+      <h2>Sambungan Akar (akarpartner.com) <span class="pill" id="akarPill" style="margin-left:6px"></span></h2>
+      <div class="desc">Untuk bulan yang <b>tidak tertutup file export pesanan</b>, angka diambil dari Akar: penjualan, order, batal, retur, potongan per jenis (menurut bulan dana cair), dan qty per SKU. HPP tetap dari master HPP toko ini. Bulan dari Akar tidak punya rincian order, jadi pelanggan berulang, wilayah, audit, alasan batal, dan metode bayar bulan itu kosong. Kunci Open API dibuat di Akar milik pemilik toko (Sistem &amp; Modul › Open API); satu kunci = satu perusahaan. Data ditarik ulang otomatis tiap hari untuk 3 bulan terakhir.</div>
+      <div class="row" id="akarKeyRow"><input type="password" id="akarKey" placeholder="kunci Open API, diawali akr_…" autocomplete="off" style="min-width:340px"><button class="primary" id="btnAkarKey">Simpan kunci</button><button class="ghost" id="btnAkarDel">Putuskan</button><span class="small" id="akarKeyInfo"></span></div>
+      <div id="akarAcc" style="margin-top:8px"></div>
+      <div class="row" style="margin-top:8px"><label class="small">Dari bulan <input type="month" id="akarFrom"></label><label class="small">sampai <input type="month" id="akarTo"></label><button id="btnAkarSync">⟳ Tarik dari Akar</button><span class="small" id="akarSyncInfo"></span></div>
+      <div class="tblwrap" style="max-height:300px;margin-top:10px"><table id="tblAkar" class="filelist"></table></div>
+    </div>
     <div class="card">
       <h2>File di toko aktif</h2>
       <div class="tblwrap"><table id="tblFiles" class="filelist"></table></div>
@@ -570,6 +579,7 @@ $('#btnDelToko').onclick = async ()=>{ const t=$('#toko').value; if(!t) return; 
 
 // ---------- files
 async function loadFiles(){
+  loadAkar();
   const t=$('#toko').value; const tb=$('#tblFiles'); if(!t){ tb.innerHTML=''; return; }
   tb.innerHTML='<tr><td class="muted">memuat (file besar bisa 30–60 detik pertama kali)…</td></tr>';
   try{
@@ -582,6 +592,30 @@ async function loadFiles(){
     dt('tblFiles',{});
   }catch(e){ tb.innerHTML='<tr><td class="neg">'+e.message+'</td></tr>'; }
 }
+// ---------- sambungan Akar
+async function loadAkar(){
+  const t=$('#toko').value; if(!t){ $('#akarCard').style.display='none'; return; } $('#akarCard').style.display='';
+  const adm=ME.local||ME.role==='admin';
+  $('#akarKeyRow').style.display=adm?'':'none';
+  let A; try{ A=await api('/api/akar?toko='+encodeURIComponent(t)); }catch(e){ $('#tblAkar').innerHTML='<tr><td class="neg">'+esc(e.message)+'</td></tr>'; return; }
+  $('#akarPill').className='pill '+(A.linked?'ok':''); $('#akarPill').textContent=A.linked?'tersambung':'belum tersambung';
+  $('#akarKeyInfo').textContent=A.linked?('kunci: '+A.key_hint+(A.last_sync?' · terakhir ditarik '+A.last_sync:'')):'';
+  $('#btnAkarDel').style.display=A.linked?'':'none'; $('#btnAkarSync').disabled=!A.linked;
+  $('#akarSyncInfo').innerHTML=A.last_error?'<span class="neg">gagal terakhir: '+esc(A.last_error)+'</span>':'';
+  $('#akarAcc').innerHTML=(A.accounts||[]).length?'<div class="small" style="margin-bottom:4px">Akun marketplace yang dihitung di toko ini:</div>'+A.accounts.map(a=>`<label class="small" style="margin-right:14px;${a.didukung===false?'opacity:.5':''}"><input type="checkbox" class="akarAcc" value="${a.id}" ${a.aktif?'checked':''} ${(!adm||a.didukung===false)?'disabled':''}> ${esc(a.nama)} · ${esc(a.platform)}${a.didukung===false?' (belum didukung)':''}</label>`).join(''):'';
+  document.querySelectorAll('.akarAcc').forEach(cb=>cb.onchange=async()=>{ const ids=[...document.querySelectorAll('.akarAcc:checked')].map(x=>+x.value); try{ await api('/api/akar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({toko:t,aktif:ids})}); toast('akun disimpan — klik Hitung untuk memperbarui laporan'); }catch(e){ toast(e.message); loadAkar(); } });
+  const st=A.stored||[];
+  $('#tblAkar').innerHTML=st.length?'<tr><th class="l">Bulan</th><th class="l">Platform</th><th>Order tidak batal</th><th>Penjualan</th><th>SKU</th><th class="l">Dipakai di laporan</th></tr>'+st.map(r=>`<tr><td class="l">${monthLabel(r.month)}</td><td class="l">${r.platform}</td><td>${fmt(r.orders)}</td><td>${fmt(r.gross)}</td><td>${fmt(r.sku)}</td><td class="l">${r.dipakai?'<span class="pill ok">ya</span>':'<span class="pill">tidak — file export menutup bulan ini</span>'}</td></tr>`).join(''):'<tr><td class="muted">belum ada data Akar tersimpan</td></tr>';
+}
+$('#btnAkarKey').onclick=async()=>{ const t=$('#toko').value, k=$('#akarKey').value.trim(); if(!k) return toast('isi kunci dulu'); $('#akarKeyInfo').textContent='memeriksa kunci…';
+  try{ await api('/api/akar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({toko:t,api_key:k})}); $('#akarKey').value=''; toast('kunci tersimpan'); }catch(e){ toast(e.message); } loadAkar(); };
+$('#btnAkarDel').onclick=async()=>{ const t=$('#toko').value; if(!confirm('Putuskan sambungan Akar toko '+t+'? Kunci dan semua data Akar toko ini dihapus dari apps (data di Akar tidak tersentuh).')) return;
+  await api('/api/akar?toko='+encodeURIComponent(t),{method:'DELETE'}); toast('sambungan Akar diputus'); loadAkar(); };
+$('#btnAkarSync').onclick=async()=>{ const t=$('#toko').value; const b=$('#btnAkarSync'); b.disabled=true; $('#akarSyncInfo').innerHTML='<i class="spin"></i> menarik dari Akar (±10 detik per akun per bulan)…';
+  try{ const r=await api('/api/akar/sync',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({toko:t,m_from:$('#akarFrom').value||null,m_to:$('#akarTo').value||null})});
+    const miss=r.log.filter(x=>x.catatan).map(x=>x.akun+' '+x.bulan+': '+x.catatan);
+    toast(r.log.length+' akun×bulan ditarik — klik Hitung untuk memperbarui laporan',5000); $('#akarSyncInfo').innerHTML=miss.length?'<span class="small neg">'+esc(miss.join(' · '))+'</span>':'';
+  }catch(e){ $('#akarSyncInfo').innerHTML='<span class="neg">'+esc(e.message)+'</span>'; } b.disabled=false; loadAkar(); };
 async function delFile(name){ if(!confirm('Hapus file '+name+' dari toko?')) return; await api('/api/files?toko='+encodeURIComponent($('#toko').value)+'&name='+encodeURIComponent(name),{method:'DELETE'}); loadFiles(); loadToko(); }
 
 // upload
@@ -737,6 +771,8 @@ function render(){
   const filt=($('#dfrom').value||$('#dto').value); const allM=DATA.all_months||[];
   const partial=R.some(r=>r.iklan_prorata!=null&&r.iklan_prorata<100);
   $('#periodNote').innerHTML=`<b>Periode dihitung:</b> ${labels.join(', ')} ${filt?'<span class="pill warn">FILTER TANGGAL ORDER '+($('#dfrom').value||'…')+' → '+($('#dto').value||'…')+'</span> <span class="small">(data tersedia: '+allM.map(monthLabel).join(', ')+' — klik ✕ filter untuk semua'+(partial?'; iklan bulan parsial diprorata per hari':'')+')</span>':'<span class="pill ok">SEMUA DATA</span>'} · platform: <b>${$('#platform').options[$('#platform').selectedIndex].text}</b>`;
+  const AK=DATA.akar; $('#akarNote').style.display=AK?'':'none';
+  if(AK) $('#akarNote').innerHTML='<b>Sebagian bulan dari Akar</b> (tidak tertutup file export): '+AK.months.map(x=>{const [p,m]=x.split(' ');return p+' '+monthLabel(m)}).join(', ')+'. HPP dari master HPP toko ini; potongan Akar dicatat menurut bulan dana cair; tab Pelanggan berulang, Wilayah, Audit, dan Status · Batal · Bayar tidak memuat bulan ini.'+(AK.months.some(x=>x.startsWith('TikTok'))?' '+esc(AK.tiktok_note):'')+(AK.last_sync?' <span class="small">Terakhir ditarik '+AK.last_sync+'.</span>':'');
   // tiles
   const tiles=[
     ['Nilai pesanan masuk', fmtRp(T.nilai_masuk), '≈ angka dashboard, '+fmt(T.pesanan_masuk)+' order'],
@@ -800,7 +836,7 @@ async function renderChannelChart(labels){
 }
 
 function renderBulan(){
-  const R=DATA.rows,T=DATA.totals; const th='<tr><th class="l">Keterangan</th>'+R.map(r=>`<th>${monthLabel(r.month)}</th>`).join('')+'<th>TOTAL</th></tr>';
+  const R=DATA.rows,T=DATA.totals; const th='<tr><th class="l">Keterangan</th>'+R.map(r=>`<th>${monthLabel(r.month)}${r.sumber==='akar'?`<div class="small" title="${(r.sumber_platform||[]).join(' + ')} dari Akar" style="font-weight:400">Akar: ${(r.sumber_platform||[]).join('+')}</div>`:''}</th>`).join('')+'<th>TOTAL</th></tr>';
   const line=(label,key,opt={})=>{ const v=r=>opt.neg?-r[key]:r[key]; const f=opt.pct?pct:fmt; return `<tr class="${opt.cls||''}"><td class="l">${label}</td>${R.map(r=>`<td>${f(v(r))}</td>`).join('')}<td>${opt.pct?pct(T[key]):fmt(opt.neg?-T[key]:T[key])}</td></tr>`; };
   const sec=label=>`<tr class="sec"><td class="l" colspan="${R.length+2}">${label}</td></tr>`;
   let h=th;
@@ -859,7 +895,7 @@ function renderProduk(){
   $('#tblProduk').innerHTML='<tr><th class="l">Produk</th><th class="l">Item HPP</th><th>Order terjual</th><th>Qty</th><th>Bruto</th><th>Rata-rata/pcs</th><th>HPP</th><th>Gross profit</th><th>GPM</th><th>% batal</th><th>Nilai batal</th></tr>'+totRow+P.map((p,i)=>{
     const vs=V[p.product]||[]; const has=vs.length>1||(vs.length===1&&vs[0].variation!=='(tanpa varian)');
     const q=(p.product+' '+(p.hpp_item||'')+' '+vs.map(v=>v.variation).join(' ')).toLowerCase();
-    return `<tr class="prow" data-i="${i}" data-q="${q.replace(/"/g,'&quot;')}"><td class="l">${has?`<a href="#" class="vtog" data-i="${i}" style="text-decoration:none;color:var(--purple);font-weight:700">▸</a> `:''}${p.product}${has?' <span class="muted small">('+vs.length+' varian)</span>':''}</td><td class="l small">${p.hpp_item||'<span class="pill warn">belum dipetakan</span>'}</td><td>${fmt(p.order)}</td><td>${fmt(p.qty)}</td><td>${fmt(p.bruto)}</td><td>${fmt(p.avg)}</td><td>${fmt(p.hpp)}</td><td>${fmt(p.gross_profit)}</td><td>${p.hpp_item?pct(p.gpm_pct):'–'}</td><td>${pct(p.batal_pct)}</td><td>${fmt(p.nilai_batal)}</td></tr>`+
+    return `<tr class="prow" data-i="${i}" data-q="${q.replace(/"/g,'&quot;')}"><td class="l">${has?`<a href="#" class="vtog" data-i="${i}" style="text-decoration:none;color:var(--purple);font-weight:700">▸</a> `:''}${p.product}${p.akar?' <span class="pill" title="sebagian angka dari Akar (bulan tanpa file export)">Akar</span>':''}${has?' <span class="muted small">('+vs.length+' varian)</span>':''}</td><td class="l small">${p.hpp_item||'<span class="pill warn">belum dipetakan</span>'}</td><td>${fmt(p.order)}</td><td>${fmt(p.qty)}</td><td>${fmt(p.bruto)}</td><td>${fmt(p.avg)}</td><td>${fmt(p.hpp)}</td><td>${fmt(p.gross_profit)}</td><td>${p.hpp_item?pct(p.gpm_pct):'–'}</td><td>${pct(p.batal_pct)}</td><td>${fmt(p.nilai_batal)}</td></tr>`+
       (has?vs.map(v=>`<tr class="vrow sub dim" data-i="${i}" style="display:none"><td class="l">↳ ${v.variation}</td><td></td><td>${fmt(v.order)}</td><td>${fmt(v.qty)}</td><td>${fmt(v.bruto)}</td><td>${fmt(v.avg)}</td><td>${fmt(v.hpp)}</td><td>${fmt(v.gross_profit)}</td><td>${p.hpp_item?pct(v.gpm_pct):'–'}</td><td>${pct(v.batal_pct)}</td><td>${fmt(v.nilai_batal)}</td></tr>`).join(''):'');
   }).join('');
   document.querySelectorAll('.vtog').forEach(a=>a.onclick=e=>{ e.preventDefault(); const i=a.dataset.i; const rows=document.querySelectorAll(`.vrow[data-i="${i}"]`); const open=rows[0].style.display==='none'; rows.forEach(r=>r.style.display=open?'':'none'); a.textContent=open?'▾':'▸'; });
