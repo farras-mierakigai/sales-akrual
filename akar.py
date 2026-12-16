@@ -39,8 +39,8 @@ FEE_KEYS = {SHOPEE: {"biaya_admin", "biaya_proses", "biaya_xtra", "biaya_layanan
             TIKTOK: {"komisi_platform", "komisi_dinamis", "biaya_proses", "afiliasi", "ongkir_net", "pph22", "biaya_lainnya"}}
 
 NOTE_TIKTOK = ("TikTok dari Akar: nilai penjualan dari Laporan Marketplace Akar (tanpa order batal). Qty, HPP, dan jumlah order TikTok "
-               "adalah ESTIMASI: Akar menghitung order yang dibatalkan setelah dibayar sebagai terjual, jadi qty tiap SKU = nilai penjualan SKU "
-               "÷ harga per unit SKU itu di file bulan terakhir (SKU tanpa riwayat harga memakai faktor koreksi rata-rata). Diuji pada Okt 2026 "
+               "adalah ESTIMASI: Akar menghitung order yang dibatalkan setelah dibayar sebagai terjual, jadi nilai per SKU disamakan dulu "
+               "dengan total Laporan Marketplace, lalu qty tiap SKU = nilai SKU ÷ harga per unit SKU itu di file bulan terakhir (SKU tanpa riwayat harga memakai faktor koreksi rata-rata). Diuji pada Okt 2026 "
                "Caisar: qty 1.335 vs file 1.333, HPP +1,0%. Tokopedia tergabung di TikTok.")
 
 
@@ -295,7 +295,7 @@ def _month_ok(m, m_from, m_to, d_from, d_to):
     return True
 
 
-def sku_frame(toko, O, S):
+def sku_frame(toko, O, S, M=None):
     """Baris SKU Akar + nama listing/varian dari file lama (supaya cocok dengan tab Produk & pemetaan HPP) + hpp_unit."""
     if not len(S):
         return S
@@ -311,19 +311,26 @@ def sku_frame(toko, O, S):
     S["qty_raw"], S["faktor"] = S["qty"], 1.0
     tt = S["platform"] == TIKTOK
     if tt.any():
-        _estimate_tiktok(S, O)
+        _estimate_tiktok(S, O, M)
     H = hppmod.apply(S[["product", "sku"]].assign(sku=S["sku"].astype(str)), toko)
     S["hpp_unit"] = H["hpp_unit"].values if "hpp_unit" in H else 0.0
     S["hpp_item"] = H["hpp_item"].values if "hpp_item" in H else None
     return S
 
 
-def _estimate_tiktok(S, O):
+def _estimate_tiktok(S, O, M=None):
     """Qty TikTok dari Akar ikut menghitung order batal-setelah-bayar (nilainya tidak ikut). Qty diestimasi = nilai SKU ÷ harga
     per unit SKU itu di bulan file terakhir sebelum bulan tsb; SKU tanpa harga → qty Akar × faktor rata-rata bulan itu."""
     T = O[(O["platform"] == TIKTOK) & (~O["is_batal"]) & (~O["is_retur"]) & (O["qty"] > 0)] if len(O) else O
     for m in sorted(set(S.loc[S["platform"] == TIKTOK, "month"])):
         idx = S.index[(S["platform"] == TIKTOK) & (S["month"] == m)]
+        # nilai SKU Akar kadang ikut memuat order batal-setelah-bayar → samakan totalnya dengan bruto Laporan Marketplace bulan itu
+        if M is not None and len(M):
+            mm = M[(M["platform"] == TIKTOK) & (M["month"] == m)]
+            target = float(mm["gross"].sum() + mm["retur"].sum())
+            tot = float(S.loc[idx, "gross"].sum())
+            if tot > 0 and target > 0:
+                S.loc[idx, "gross"] = S.loc[idx, "gross"] * (target / tot)
         price = {}
         if len(T):
             h = T[T["month"] < m].groupby(["sku", "month"]).agg(q=("qty", "sum"), b=("bruto", "sum")).reset_index()

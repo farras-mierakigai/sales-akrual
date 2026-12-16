@@ -836,7 +836,7 @@ def summary_data(toko, platform="all", m_from=None, m_to=None, d_from=None, d_to
     O, I, A, files, raw = get_data(toko)
     # bulan yang tidak tertutup file pesanan → angka dari Akar (lihat akar.py); baris file bulan itu dibuang
     AM, AS, ause = akarmod.plan(toko, files)
-    AS = akarmod.sku_frame(toko, O, AS) if ause else AS
+    AS = akarmod.sku_frame(toko, O, AS, AM) if ause else AS
     O, I = akarmod.drop_planned(O, I, ause)
     O, I = analysis.filter_dates(O, I, d_from, d_to)
     U = raw.get("unsettled")
