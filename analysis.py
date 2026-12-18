@@ -1592,7 +1592,10 @@ PERF_A, PERF_B = 80.0, 95.0          # batas kumulatif % omzet kelas A dan A+B
 PERF_DROP = -30.0                    # tren omzet di bawah ini = peringatan turun
 PERF_RATE_X = 2.0                    # % batal / % retur > 2× rata-rata brand = peringatan
 PERF_MIN_ORDERS = 5                  # peringatan batal/retur hanya untuk item dengan order masuk sebanyak ini
-PERF_LABELS = ("Bintang", "Penyumbang omzet", "Potensial", "Evaluasi", "Mati", "Belum dipetakan")
+PERF_LABELS = ("Bintang", "Penyumbang omzet", "Potensial", "Evaluasi",
+               "Laku & naik", "Laku tapi turun", "Kecil tapi naik", "Kecil & turun", "Mati")
+# label cadangan (aturan Farras 2026-12-18) untuk item tanpa HPP: laku (A/B) × tren (naik = tren ≥ 0 atau item baru)
+PERF_FALLBACK = ("Laku & naik", "Laku tapi turun", "Kecil tapi naik", "Kecil & turun")
 
 
 def perf_periods(O, d_from=None, d_to=None):
@@ -1636,7 +1639,7 @@ def _perf_agg(O, lo, hi):
 def product_performance(O, I=None, platform="all", d_from=None, d_to=None):
     """Klasifikasi performa produk per item HPP: kelas ABC dari omzet kumulatif (A = 80% omzet teratas, B = 15% berikutnya,
     C = sisanya), label kuadran (laku = A/B, margin tinggi = GPM ≥ median GPM item terpetakan), Mati = periode ini tidak
-    terjual padahal periode sebelumnya terjual, dan tanda peringatan (omzet turun > 30%, % batal/retur > 2× rata-rata brand).
+    terjual padahal periode sebelumnya terjual; item tanpa HPP diberi label cadangan laku (A/B) × tren (PERF_FALLBACK); tanda peringatan (omzet turun > 30%, % batal/retur > 2× rata-rata brand).
     O TIDAK difilter tanggal: periode sebelumnya diambil dari data yang sama."""
     O = _cols(O, ["platform", "channel", "order_id", "created", "is_unpaid", "is_batal", "is_retur", "product", "qty", "bruto",
                   "hpp_item", "hpp_unit"])
@@ -1704,7 +1707,9 @@ def product_performance(O, I=None, platform="all", d_from=None, d_to=None):
         if bruto <= 0:
             label = "Mati"
         elif not mapped:
-            label = "Belum dipetakan"
+            up = trend is None or trend >= 0
+            laku = c in ("A", "B")
+            label = ("Laku & naik" if up else "Laku tapi turun") if laku else ("Kecil tapi naik" if up else "Kecil & turun")
         else:
             high = median_gpm is not None and gpm is not None and gpm >= median_gpm
             laku = c in ("A", "B")
@@ -1766,7 +1771,7 @@ def export_performance_xlsx(toko, O, platform="all", d_from=None, d_to=None):
     plat_label = {"all": "Gabungan", "shopee": "Shopee", "tiktok": "TikTok Shop", "tokopedia": "Tokopedia", "tiktok_all": "TikTok + Tokopedia"}.get(platform, platform)
     ws["A1"] = f"PERFORMA PRODUK (KLASIFIKASI ABC) — {toko.upper()}"; ws["A1"].font = Font(bold=True, size=13)
     ws["A2"] = (f"Platform: {plat_label} · Periode: {pr['d_from']} s.d. {pr['d_to']} · pembanding: {pr['prev_from']} s.d. {pr['prev_to']} · "
-                f"A = 80% omzet teratas, B = 15% berikutnya, C = sisanya · margin tinggi = GPM ≥ median brand ({fmt_id((P['totals'] or {}).get('median_gpm') or 0)}%)")
+                f"A = 80% omzet teratas, B = 15% berikutnya, C = sisanya · item tanpa HPP: label laku (A/B) × tren · margin tinggi = GPM ≥ median brand ({fmt_id((P['totals'] or {}).get('median_gpm') or 0)}%)")
     ws.append([])
     hdr = ["Item HPP / listing", "Kelas", "Label", "Peringatan", "Omzet", "% omzet", "Qty", "Order", "Rata-rata/pcs", "HPP", "Laba kotor", "GPM %",
            "Order masuk", "% batal", "% retur", "Omzet periode sebelumnya", "Tren omzet %", "Jumlah listing"]
@@ -1794,7 +1799,7 @@ def export_performance_xlsx(toko, O, platform="all", d_from=None, d_to=None):
         c.font = Font(bold=True); c.fill = PatternFill("solid", fgColor="EFE9FF")
     for l in P["labels"]:
         c = P.get("counts", {}).get(l, dict(n=0, bruto=0, share_pct=0, gross_profit=0))
-        s.append([l, c["n"], c["bruto"], c["share_pct"] / 100.0, c["gross_profit"]])
+        s.append([l, c["n"], c["bruto"], c["share_pct"] / 100.0, None if l in PERF_FALLBACK else c["gross_profit"]])
     for r in range(2, s.max_row + 1):
         s[f"C{r}"].number_format = "#,##0"; s[f"E{r}"].number_format = "#,##0"; s[f"D{r}"].number_format = "0.0%"
     s.column_dimensions["A"].width = 20

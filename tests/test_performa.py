@@ -61,7 +61,8 @@ def test_unmapped_and_potensial():
             _o("2026-05-03", "", 60000, 0, product="Brand - Listing tanpa HPP")]
     P = analysis.product_performance(pd.DataFrame(rows), None, "all", "2026-04-01", "2026-06-30")
     R = {r["item"]: r for r in P["rows"]}
-    assert R["Brand - Listing tanpa HPP"]["label"] == "Belum dipetakan" and not R["Brand - Listing tanpa HPP"]["mapped"]
+    # tanpa HPP, kumulatif sebelum = 90% → kelas B, item baru → label cadangan "Laku & naik"
+    assert R["Brand - Listing tanpa HPP"]["label"] == "Laku & naik" and not R["Brand - Listing tanpa HPP"]["mapped"], R["Brand - Listing tanpa HPP"]
     assert R["Brand - Listing tanpa HPP"]["gpm_pct"] is None
     assert R["NICHE"]["cls"] == "C" and R["NICHE"]["label"] == "Potensial", R["NICHE"]
     assert P["totals"]["unmapped_pct"] == 6.0
@@ -82,7 +83,18 @@ def test_empty_and_excel():
     wb = analysis.export_performance_xlsx("tes", _frame(), "all", "2026-04-01", "2026-06-30")
     ws = wb["Performa produk"]
     assert ws["A5"].value == "BESAR" and ws["B5"].value == "A"
-    assert wb["Ringkasan label"].max_row == 7
+    assert wb["Ringkasan label"].max_row == 10
+
+
+def test_fallback_labels():
+    rows = [_o("2026-05-01", "", 500000, 0, product="P naik"), _o("2026-02-01", "", 100000, 0, product="P naik"),
+            _o("2026-05-02", "", 400000, 0, product="P turun"), _o("2026-02-02", "", 900000, 0, product="P turun"),
+            _o("2026-05-03", "", 20000, 0, product="P kecil turun"), _o("2026-02-03", "", 90000, 0, product="P kecil turun"),
+            _o("2026-02-04", "", 50000, 0, product="P mati")]
+    P = analysis.product_performance(pd.DataFrame(rows), None, "all", "2026-04-01", "2026-06-30")
+    R = {r["item"]: r["label"] for r in P["rows"]}
+    assert R == {"P naik": "Laku & naik", "P turun": "Laku tapi turun", "P kecil turun": "Kecil & turun", "P mati": "Mati"}, R
+    assert P["counts"]["Laku & naik"]["n"] == 1
 
 
 if __name__ == "__main__":

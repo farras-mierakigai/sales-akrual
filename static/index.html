@@ -291,7 +291,7 @@ tr.tk-row{cursor:pointer}tr.tk-row:hover td{background:var(--bg2)}
     <div id="pfBody" style="display:none">
       <div class="note" id="pfNote"></div>
       <div class="tiles" id="pfTiles"></div>
-      <div class="card"><h2>Ringkasan per label</h2><div class="desc"><b>Kelas</b> dari omzet periode ini: <b>A</b> = produk penyumbang 80% omzet teratas, <b>B</b> = 15% berikutnya, <b>C</b> = sisanya. <b>Margin tinggi</b> = GPM ≥ median GPM produk brand ini. ⭐ <b>Bintang</b> = laku (A/B) &amp; margin tinggi · 💰 <b>Penyumbang omzet</b> = laku, margin tipis · 🌱 <b>Potensial</b> = belum laku (C), margin tinggi · ⚠️ <b>Evaluasi</b> = kurang laku &amp; margin tipis · 💀 <b>Mati</b> = periode ini tidak terjual, periode sebelumnya terjual. Listing yang belum dipetakan ke HPP tidak diberi label margin.</div><div class="tblwrap"><table id="tblPfLabel"></table></div></div>
+      <div class="card"><h2>Ringkasan per label</h2><div class="desc"><b>Kelas</b> dari omzet periode ini: <b>A</b> = produk penyumbang 80% omzet teratas, <b>B</b> = 15% berikutnya, <b>C</b> = sisanya. <b>Margin tinggi</b> = GPM ≥ median GPM produk brand ini. ⭐ <b>Bintang</b> = laku (A/B) &amp; margin tinggi · 💰 <b>Penyumbang omzet</b> = laku, margin tipis · 🌱 <b>Potensial</b> = belum laku (C), margin tinggi · ⚠️ <b>Evaluasi</b> = kurang laku &amp; margin tipis · 💀 <b>Mati</b> = periode ini tidak terjual, periode sebelumnya terjual. <br><b>Item tanpa HPP</b> (belum dipetakan) tidak bisa dinilai marginnya, jadi diberi label cadangan dari laku (A/B) × tren omzet: 🚀 <b>Laku &amp; naik</b> · 🛡️ <b>Laku tapi turun</b> · 🌿 <b>Kecil tapi naik</b> · 🔻 <b>Kecil &amp; turun</b> (naik = tren ≥ 0 atau item baru).</div><div class="tblwrap"><table id="tblPfLabel"></table></div></div>
       <div class="card"><div class="row" style="justify-content:space-between"><div><h2>Per item HPP</h2><div class="desc">Listing Shopee/TikTok/Tokopedia untuk item HPP yang sama digabung. Basis omzet = order terjual (non-batal, non-retur, sudah bayar). <b>% batal</b> = order batal ÷ order masuk; <b>% retur</b> = order dana dikembalikan penuh ÷ order tidak batal. <b>Tren</b> = omzet periode ini vs periode sebelumnya dengan panjang sama (bulan penuh → jumlah bulan sama). Peringatan: omzet turun &gt; 30%, atau % batal/retur &gt; 2× rata-rata brand (item dengan ≥ 5 order masuk).</div></div><div class="row"><select id="pfLabel"><option value="">Semua label</option></select><input type="text" id="pfSearch" placeholder="🔍 cari item…" style="min-width:200px"><button id="btnPfX">⬇ Excel</button></div></div><div class="tblwrap" style="max-height:70vh"><table id="tblPf"></table></div></div>
     </div>
   </div>
@@ -1120,8 +1120,9 @@ $('#btnGeoX').onclick=()=>{ if(!$('#toko').value) return toast('pilih toko dulu'
 // ---------- strategi harga (rumus di browser supaya asumsi bisa diubah tanpa hitung ulang)
 // ---------- performa produk (klasifikasi ABC)
 let PF=null;
-const PF_ICON={'Bintang':'⭐','Penyumbang omzet':'💰','Potensial':'🌱','Evaluasi':'⚠️','Mati':'💀','Belum dipetakan':'❔'};
-const PF_PILL={'Bintang':'ok','Penyumbang omzet':'info','Potensial':'info','Evaluasi':'warn','Mati':'bad','Belum dipetakan':''};
+const PF_ICON={'Bintang':'⭐','Penyumbang omzet':'💰','Potensial':'🌱','Evaluasi':'⚠️','Laku & naik':'🚀','Laku tapi turun':'🛡️','Kecil tapi naik':'🌿','Kecil & turun':'🔻','Mati':'💀'};
+const PF_FB=['Laku & naik','Laku tapi turun','Kecil tapi naik','Kecil & turun'];
+const PF_PILL={'Bintang':'ok','Penyumbang omzet':'info','Potensial':'info','Evaluasi':'warn','Laku & naik':'ok','Laku tapi turun':'warn','Kecil tapi naik':'info','Kecil & turun':'warn','Mati':'bad'};
 async function loadPerforma(){
   const t=$('#toko').value; if(!t) return;
   $('#pfEmpty').style.display='block'; $('#pfEmpty').textContent='menghitung performa produk…'; $('#pfBody').style.display='none';
@@ -1141,13 +1142,13 @@ function renderPerforma(){
     ['Omzet periode ini', fmtRp(T.bruto), (T.trend_pct==null?'periode sebelumnya kosong':(T.trend_pct>=0?'▲ ':'▼ ')+pct(Math.abs(T.trend_pct))+' vs '+fmtJt(T.prev_bruto))],
     ['Item terjual', fmt(T.items), 'A '+fmt(P.abc.A.n)+' · B '+fmt(P.abc.B.n)+' · C '+fmt(P.abc.C.n)],
     ['GPM brand', pct(T.gpm_pct), 'median per item '+pct(T.median_gpm)+' (batas margin tinggi)'],
-    ['⭐ Bintang', fmt(c('Bintang').n)+' item', pct(c('Bintang').share_pct)+' omzet'],
-    ['⚠️ Evaluasi + 💀 Mati', fmt(c('Evaluasi').n+c('Mati').n)+' item', pct(c('Evaluasi').share_pct)+' omzet'],
+    ['⭐ Bintang'+(c('Laku & naik').n?' / 🚀 Laku & naik':''), fmt(c('Bintang').n+c('Laku & naik').n)+' item', pct(c('Bintang').share_pct+c('Laku & naik').share_pct)+' omzet'],
+    ['⚠️ Evaluasi'+(c('Kecil & turun').n?' / 🔻 Kecil & turun':'')+' + 💀 Mati', fmt(c('Evaluasi').n+c('Kecil & turun').n+c('Mati').n)+' item', pct(c('Evaluasi').share_pct+c('Kecil & turun').share_pct)+' omzet'],
     ['Perlu perhatian', fmt(T.flagged)+' item', 'batal rata-rata '+pct(T.batal_pct)+' · retur '+pct(T.retur_pct)],
   ];
   $('#pfTiles').innerHTML=tiles.map(t=>`<div class="tile"><div class="k">${t[0]}</div><div class="v">${t[1]}</div><div class="s">${t[2]}</div></div>`).join('');
   $('#tblPfLabel').innerHTML='<tr><th class="l">Label</th><th>Item</th><th>Omzet</th><th>% omzet</th><th>Laba kotor</th></tr>'
-    +P.labels.map(l=>{const x=C[l]||{}; return `<tr><td class="l">${PF_ICON[l]} ${l}</td><td>${fmt(x.n)}</td><td>${fmt(x.bruto)}</td><td>${pct(x.share_pct)}</td><td>${l==='Belum dipetakan'?'–':fmt(x.gross_profit)}</td></tr>`}).join('');
+    +P.labels.filter(l=>(C[l]||{}).n||(!PF_FB.includes(l)&&P.rows.some(r=>r.mapped))).map(l=>{const x=C[l]||{}; return `<tr><td class="l">${PF_ICON[l]} ${l}${PF_FB.includes(l)?' <span class="small">· tanpa HPP</span>':''}</td><td>${fmt(x.n)}</td><td>${fmt(x.bruto)}</td><td>${pct(x.share_pct)}</td><td>${PF_FB.includes(l)?'–':fmt(x.gross_profit)}</td></tr>`}).join('');
   const sel=$('#pfLabel'), cur=sel.value;
   sel.innerHTML='<option value="">Semua label</option><option value="!">Hanya yang ada peringatan</option>'+P.labels.filter(l=>(C[l]||{}).n).map(l=>`<option value="${l}">${PF_ICON[l]} ${l} (${C[l].n})</option>`).join('');
   sel.value=[...sel.options].some(o=>o.value===cur)?cur:'';
