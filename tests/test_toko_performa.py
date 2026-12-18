@@ -134,6 +134,9 @@ def test_mtd_scaled_bench_and_ads():
     e = P["effects"]
     assert e["traffic"] is None and abs(e["pesanan"] + e["aov"] - P["delta"]) < 1e-3
     assert abs(P["projection"]["penjualan"] - 1500000 / 15 * 31) < 1e-3
+    pr = P["products"][0]      # per produk tanpa traffic: pengunjung kosong (bukan 0), efek pesanan + AOV = selisih
+    assert pr["pengunjung"] is None and pr["b_pengunjung"] is None and pr["cr"] is None
+    assert abs(pr["e_pesanan"] + pr["e_aov"] - pr["d_penjualan"]) < 1e-3
     rows = {r["kanal"]: r for r in P["ads"]["rows"]}
     assert set(rows) == {"Shopee Ads", "Meta Ads", "Meta CPAS"} and rows["Shopee Ads"]["spend"] == 100000
     assert abs(rows["Meta Ads"]["b_spend"] - 200000 * f) < 1e-3 and P["ads"]["total"] == 150000

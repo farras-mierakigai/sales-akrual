@@ -2388,6 +2388,8 @@ def store_performance(O, I, T, ads=None, toko=None, platform="shopee", month=Non
             g[c] = g[c] * w
         return g.groupby("key")[["penjualan", "pesanan", "unit"]].sum()
 
+    if not has_tr:          # bulan tanpa data pengunjung: per produk dibedah Pesanan × AOV, kolom traffic kosong
+        TM = TM.iloc[0:0] if len(TM) else TM
     t1, tb = tagg([month], {month: 1.0}), tagg(bm, fw)
     s1, sb = sagg([month], {month: 1.0}), sagg(bm, fw)
     prods = []
@@ -2398,18 +2400,22 @@ def store_performance(O, I, T, ads=None, toko=None, platform="shopee", month=Non
                  penjualan=g(s1, "penjualan"), pesanan=g(s1, "pesanan"), unit=g(s1, "unit"))
         b = dict(pengunjung=g(tb, "pengunjung", nb), dilihat=g(tb, "dilihat", nb), diklik=g(tb, "diklik", nb), keranjang=g(tb, "keranjang", nb),
                  penjualan=g(sb, "penjualan", nb), pesanan=g(sb, "pesanan", nb), unit=g(sb, "unit", nb))
-        if not a["pengunjung"] and not a["penjualan"] and not b["penjualan"]:
+        if not (a["pengunjung"] or 0) and not a["penjualan"] and not b["penjualan"]:
             continue
         pa = dict(pengunjung=a["pengunjung"], cr=_ratio(a["pesanan"], a["pengunjung"]), aov=_ratio(a["penjualan"], a["pesanan"]))
         pb = dict(pengunjung=b["pengunjung"], cr=_ratio(b["pesanan"], b["pengunjung"]), aov=_ratio(b["penjualan"], b["pesanan"]))
-        if bm and len(TM):
+        if not has_tr:
+            for x in ("pengunjung", "dilihat", "diklik", "keranjang"):
+                a[x] = b[x] = None
+            pa["pengunjung"] = pb["pengunjung"] = pa["cr"] = pb["cr"] = None
+        if bm and has_tr:
             e = _lmdi(a["penjualan"], b["penjualan"], pa, pb)
         elif bm:
             e2 = _lmdi(a["penjualan"], b["penjualan"], {"pesanan": a["pesanan"], "aov": pa["aov"]}, {"pesanan": b["pesanan"], "aov": pb["aov"]})
             e = dict(pengunjung=None, cr=None, aov=e2["aov"], pesanan=e2["pesanan"])
         else:
             e = {k: None for k in ("pengunjung", "cr", "aov")}
-        prods.append(dict(item=k, **a, cr=pa["cr"], aov=pa["aov"], ctr=_ratio(a["diklik"], a["dilihat"]),
+        prods.append(dict(item=k, **a, cr=pa["cr"], aov=pa["aov"], b_unit=b["unit"], ctr=_ratio(a["diklik"], a["dilihat"]),
                           atc=_ratio(a["keranjang"], a["pengunjung"]),
                           b_pengunjung=b["pengunjung"], b_cr=pb["cr"], b_aov=pb["aov"], b_penjualan=b["penjualan"], b_pesanan=b["pesanan"],
                           b_ctr=_ratio(b["diklik"], b["dilihat"]), b_atc=_ratio(b["keranjang"], b["pengunjung"]),

@@ -1233,8 +1233,15 @@ function renderTpProd(){
   const rows=TP.products.filter(p=>!q||p.item.toLowerCase().includes(q));
   const ef=v=>v==null?'–':`<span style="color:${v<0?'var(--bad)':'var(--good)'}">${v<0?'−':'+'}${fmt(Math.abs(v))}</span>`;
   const main=p=>{ const e=[['Pengunjung',p.e_traffic],['Konversi',p.e_cr],['Pesanan',p.e_pesanan],['AOV',p.e_aov]].filter(x=>x[1]!=null&&x[1]<0).sort((a,b)=>a[1]-b[1]); return e.length?`<span class="pill bad">${e[0][0]}</span>`:''; };
-  $('#tblTpProd').innerHTML='<tr><th class="l">Produk</th><th>Penjualan</th><th>Δ vs 3 bln</th><th>Pengunjung</th><th>Δ</th><th>CTR</th><th>% keranjang</th><th>Konversi</th><th>Δ</th><th>AOV</th><th>Δ</th><th>Efek '+(TP.cur.pengunjung!=null?'pengunjung':'pesanan')+'</th><th>Efek konversi</th><th>Efek AOV</th><th class="l">Penyeret utama</th></tr>'
-    +rows.map(p=>`<tr><td class="l" style="min-width:200px">${p.item}</td><td>${fmt(p.penjualan)}</td><td>${tpChg(p.penjualan,p.b_penjualan)}</td><td>${fmt(p.pengunjung)}</td><td>${tpChg(p.pengunjung,p.b_pengunjung)}</td><td>${tpPct(p.ctr,2)}</td><td>${tpPct(p.atc,1)}</td><td>${tpPct(p.cr,2)}</td><td>${tpChg(p.cr,p.b_cr)}</td><td>${fmt(p.aov)}</td><td>${tpChg(p.aov,p.b_aov)}</td><td>${ef(p.e_traffic!=null?p.e_traffic:p.e_pesanan)}</td><td>${ef(p.e_cr)}</td><td>${ef(p.e_aov)}</td><td class="l">${main(p)}</td></tr>`).join('');
+  const HT=TP.cur.pengunjung!=null;
+  const cols=[['Produk',p=>p.item,'l'],['Penjualan',p=>fmt(p.penjualan)],['Δ vs 3 bln',p=>tpChg(p.penjualan,p.b_penjualan)]]
+    .concat(HT?[['Pengunjung',p=>fmt(p.pengunjung)],['Δ',p=>tpChg(p.pengunjung,p.b_pengunjung)],['CTR',p=>tpPct(p.ctr,2)],['% keranjang',p=>tpPct(p.atc,1)],['Konversi',p=>tpPct(p.cr,2)],['Δ',p=>tpChg(p.cr,p.b_cr)]]
+              :[['Pesanan',p=>fmt(p.pesanan)],['Δ',p=>tpChg(p.pesanan,p.b_pesanan)],['Unit',p=>fmt(p.unit)]])
+    .concat([['AOV',p=>fmt(p.aov)],['Δ',p=>tpChg(p.aov,p.b_aov)]])
+    .concat(HT?[['Efek pengunjung',p=>ef(p.e_traffic)],['Efek konversi',p=>ef(p.e_cr)]]:[['Efek pesanan',p=>ef(p.e_pesanan)]])
+    .concat([['Efek AOV',p=>ef(p.e_aov)],['Penyeret utama',p=>main(p),'l']]);
+  $('#tblTpProd').innerHTML='<tr>'+cols.map(c=>`<th${c[2]?' class="l"':''}>${c[0]}</th>`).join('')+'</tr>'
+    +rows.map(p=>'<tr>'+cols.map((c,i)=>`<td${c[2]?' class="l"':''}${i===0?' style="min-width:200px"':''}>${c[1](p)}</td>`).join('')+'</tr>').join('');
 }
 $('#tpSearch').oninput=renderTpProd;
 $('#tpPlat').onchange=()=>{ $('#tpMonth').value=''; loadTokoPerf(); };
