@@ -2497,6 +2497,34 @@ def store_summary(platform, month, r0, cur, bench, eff, recs, ads_rows, prods, h
                                 + (f" Mulai dari: {prod}." if prod else ""), rp=r["rp"]))
     # variabel yang menyumbang ≥ 25% penurunan tapi belum punya tindakan (di bawah ambang tanda)
     covered = {a["var"] for a in actions}
+    def chg_bits(spec):
+        out = []
+        for k, n, kind in spec:
+            if kind == "pp":
+                if cur.get(k) is not None and bench.get(k) is not None:
+                    out.append(f"{n} {fmt_id(round(100 * cur[k], 1))}% vs {fmt_id(round(100 * bench[k], 1))}%")
+            else:
+                c = _chg(cur.get(k), bench.get(k))
+                if c is not None:
+                    out.append(f"{n} {'+' if c >= 0 else '−'}{fmt_id(abs(c))}%")
+        return out
+
+    def drag_of(field):
+        return sorted([p for p in prods if (p.get(field) or 0) < 0], key=lambda p: p[field])[:3]
+
+    GEN = {"traffic": ("pengunjung", "Pengunjung", [("dilihat", "impresi", "chg"), ("ctr", "CTR", "chg"), ("iklan", "biaya iklan", "chg")], "e_traffic",
+                       "Naikkan tampil produk: anggaran iklan ke produk penyeret, ikut kampanye/flash sale, perbaiki judul & foto utama."),
+           "cr": ("cr", "Konversi", [("atc", "masuk keranjang", "pp"), ("checkout", "keranjang → beli", "pp"), ("batal", "batal", "pp")], "e_cr",
+                  "Cek harga dibanding pesaing, stok varian/ukuran, ulasan terbaru, dan voucher di halaman produk penyeret.")}
+    if d < 0:
+        for var, (ek, nama, spec, pf, todo) in GEN.items():
+            v = eff.get(ek if var != "traffic" else "pengunjung")
+            if v is None or v >= 0 or -v < 0.25 * -d or var in covered:
+                continue
+            drag = drag_of(pf)
+            c = _chg(cur.get(ek), bench.get(ek))
+            actions.append(dict(var=var, rp=v, text=f"{nama} turun {fmt_id(abs(c or 0))}% ({', '.join(chg_bits(spec))}). {todo}"
+                                + (" Mulai dari: " + ", ".join(p["item"] for p in drag) + "." if drag else "")))
     if d < 0 and eff.get("aov") is not None and eff["aov"] < 0 and -eff["aov"] >= 0.25 * -d and "aov" not in covered:
         drag = sorted([p for p in prods if (p.get("e_aov") or 0) < 0], key=lambda p: p["e_aov"])[:3]
         bits = []
