@@ -453,6 +453,8 @@ tr.tk-row{cursor:pointer}tr.tk-row:hover td{background:var(--bg2)}
       <h2>Sambungan Akar (akarpartner.com) <span class="pill" id="akarPill" style="margin-left:6px"></span></h2>
       <div class="desc">Untuk bulan yang <b>tidak tertutup file export pesanan</b>, angka diambil dari Akar: penjualan, order, batal, retur, potongan per jenis (menurut bulan dana cair), dan qty per SKU. HPP tetap dari master HPP toko ini. Bulan dari Akar tidak punya rincian order, jadi pelanggan berulang, wilayah, audit, alasan batal, dan metode bayar bulan itu kosong. Kunci Open API dibuat di Akar milik pemilik toko (Sistem &amp; Modul › Open API); satu kunci = satu perusahaan. Data ditarik ulang otomatis tiap hari untuk 3 bulan terakhir.</div>
       <div class="row" id="akarKeyRow"><input type="password" id="akarKey" placeholder="kunci Open API, diawali akr_…" autocomplete="off" style="min-width:340px"><button class="primary" id="btnAkarKey">Simpan kunci</button><button class="ghost" id="btnAkarDel">Putuskan</button><span class="small" id="akarKeyInfo"></span></div>
+      <div class="row" id="akarKey2Row" style="margin-top:6px"><input type="password" id="akarKey2" placeholder="kunci iklan & analitik (perusahaan agensi), akr_…" autocomplete="off" style="min-width:340px"><input id="akarBisnis" placeholder="nama bisnis di Akar (kosong = nama toko)" style="min-width:220px"><button id="btnAkarKey2">Simpan kunci iklan</button><span class="small" id="akarKey2Info"></span></div>
+      <div class="small muted" style="margin-top:2px">Kunci iklan dipakai untuk iklan harian per kanal (Shopee Ads, TikTok Ads, Meta Ads, Meta CPAS) dan pengunjung TikTok di tab Performa toko; isi bila iklan toko ini dikelola di perusahaan Akar lain (mis. agensi). Kosong = pakai kunci utama.</div>
       <div id="akarAcc" style="margin-top:8px"></div>
       <div class="row" style="margin-top:8px"><label class="small">Dari bulan <input type="month" id="akarFrom"></label><label class="small">sampai <input type="month" id="akarTo"></label><button id="btnAkarSync">⟳ Tarik dari Akar</button><span class="small" id="akarSyncInfo"></span></div>
       <div class="tblwrap" style="max-height:300px;margin-top:10px"><table id="tblAkar" class="filelist"></table></div>
@@ -645,6 +647,8 @@ async function loadAkar(){
   $('#akarKeyRow').style.display=adm?'':'none';
   let A; try{ A=await api('/api/akar?toko='+encodeURIComponent(t)); }catch(e){ $('#tblAkar').innerHTML='<tr><td class="neg">'+esc(e.message)+'</td></tr>'; return; }
   $('#akarPill').className='pill '+(A.linked?'ok':''); $('#akarPill').textContent=A.linked?'tersambung':'belum tersambung';
+  $('#akarKey2Row').style.display=adm&&A.linked?'':'none'; $('#akarBisnis').value=A.bisnis||'';
+  $('#akarKey2Info').textContent=A.key_iklan_hint?'kunci iklan: '+A.key_iklan_hint:(A.linked?'memakai kunci utama':'');
   $('#akarKeyInfo').textContent=A.linked?('kunci: '+A.key_hint+(A.last_sync?' · terakhir ditarik '+A.last_sync:'')):'';
   $('#btnAkarDel').style.display=A.linked?'':'none'; $('#btnAkarSync').disabled=!A.linked;
   $('#akarSyncInfo').innerHTML=A.last_error?'<span class="neg">gagal terakhir: '+esc(A.last_error)+'</span>':'';
@@ -653,6 +657,8 @@ async function loadAkar(){
   const st=A.stored||[];
   $('#tblAkar').innerHTML=st.length?'<tr><th class="l">Bulan</th><th class="l">Platform</th><th>Order tidak batal</th><th>Penjualan</th><th>SKU</th><th class="l">Dipakai di laporan</th></tr>'+st.map(r=>`<tr><td class="l">${monthLabel(r.month)}</td><td class="l">${r.platform}</td><td>${fmt(r.orders)}</td><td>${fmt(r.gross)}</td><td>${fmt(r.sku)}</td><td class="l">${r.dipakai?'<span class="pill ok">ya</span>':'<span class="pill">tidak — file export menutup bulan ini</span>'}</td></tr>`).join(''):'<tr><td class="muted">belum ada data Akar tersimpan</td></tr>';
 }
+$('#btnAkarKey2').onclick=async()=>{ const t=$('#toko').value, k=$('#akarKey2').value.trim(); $('#akarKey2Info').textContent='memeriksa kunci iklan…';
+  try{ await api('/api/akar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({toko:t,bisnis:$('#akarBisnis').value.trim(),api_key_iklan:k})}); $('#akarKey2').value=''; toast(k?'kunci iklan tersimpan — klik Tarik dari Akar':'kunci iklan dihapus'); }catch(e){ toast(e.message,6000); } loadAkar(); };
 $('#btnAkarKey').onclick=async()=>{ const t=$('#toko').value, k=$('#akarKey').value.trim(); if(!k) return toast('isi kunci dulu'); $('#akarKeyInfo').textContent='memeriksa kunci…';
   try{ await api('/api/akar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({toko:t,api_key:k})}); $('#akarKey').value=''; toast('kunci tersimpan'); }catch(e){ toast(e.message); } loadAkar(); };
 $('#btnAkarDel').onclick=async()=>{ const t=$('#toko').value; if(!confirm('Putuskan sambungan Akar toko '+t+'? Kunci dan semua data Akar toko ini dihapus dari apps (data di Akar tidak tersentuh).')) return;

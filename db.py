@@ -284,6 +284,7 @@ akar_link = Table(
     Column("last_sync", DateTime),
     Column("last_error", Text, nullable=False, default=""),
     Column("bisnis", Text, nullable=False, default=""),         # nama bisnis/toko di Akar untuk data harian (kosong = nama toko)
+    Column("api_key_iklan", Text, nullable=False, default=""),  # kunci perusahaan yang memegang iklan & analitik (mis. agensi); kosong = api_key
 )
 
 # data harian dari Akar: kind 'iklan' (iklan_harian_semua_toko, per akun iklan per hari) dan 'toko'
@@ -367,6 +368,8 @@ def _migrate_schema(eng):
         cols_ak = {c["name"] for c in sa.inspect(cx).get_columns("akar_link")}
         if "bisnis" not in cols_ak:
             run(cx, "ALTER TABLE akar_link ADD COLUMN bisnis TEXT NOT NULL DEFAULT ''")
+        if "api_key_iklan" not in cols_ak:
+            run(cx, "ALTER TABLE akar_link ADD COLUMN api_key_iklan TEXT NOT NULL DEFAULT ''")
         cols_ws = {c["name"] for c in sa.inspect(cx).get_columns("workspace")}
         if "status" not in cols_ws:
             run(cx, "ALTER TABLE workspace ADD COLUMN status VARCHAR(16) NOT NULL DEFAULT 'active'")
@@ -722,10 +725,10 @@ def akar_link_get(name):
     except ValueError:
         acc = []
     return dict(api_key=r["api_key"] or "", accounts=acc, last_sync=str(r["last_sync"] or "")[:16], last_error=r["last_error"] or "",
-                bisnis=r.get("bisnis") or "")
+                bisnis=r.get("bisnis") or "", api_key_iklan=r.get("api_key_iklan") or "")
 
 
-def akar_link_save(name, api_key=None, accounts=None, last_sync=None, last_error=None, bisnis=None):
+def akar_link_save(name, api_key=None, accounts=None, last_sync=None, last_error=None, bisnis=None, api_key_iklan=None):
     with engine().begin() as cx:
         tid = toko_id(cx, name)
         if tid is None:
@@ -742,6 +745,8 @@ def akar_link_save(name, api_key=None, accounts=None, last_sync=None, last_error
             vals["last_error"] = last_error
         if bisnis is not None:
             vals["bisnis"] = bisnis
+        if api_key_iklan is not None:
+            vals["api_key_iklan"] = api_key_iklan
         if cur is None:
             cx.execute(insert(akar_link).values(toko_id=tid, **{"api_key": "", "accounts": "[]", "last_error": "", **vals}))
         elif vals:

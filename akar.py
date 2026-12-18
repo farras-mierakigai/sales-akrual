@@ -243,6 +243,12 @@ def fetch_toko_daily(api_key, bisnis, months):
     return want, out
 
 
+def check_ads_key(api_key, bisnis):
+    """Kunci iklan harus bisa membaca iklan harian bisnis itu. → jumlah baris terbaru yang terbaca."""
+    h = call(api_key, "iklan_harian_semua_toko", {"cari": bisnis, "batas": 50})
+    return sum(1 for r in _items(h) if (r.get("bisnis") or "").strip().lower() == bisnis.strip().lower())
+
+
 def sync_daily(toko, months=None):
     """Tarik iklan harian & performa toko harian dari Akar (default bulan ini + bulan lalu). Gagal satu jenis tidak
     menghentikan jenis lain. → log [dict(jenis, ok, baris|pesan)]."""
@@ -251,10 +257,11 @@ def sync_daily(toko, months=None):
         raise AkarError("toko ini belum punya kunci Akar")
     months = months or default_months(2)
     bisnis = link.get("bisnis") or toko
+    key = link.get("api_key_iklan") or link["api_key"]
     log = []
     for kind, fn in (("iklan", fetch_ads_daily), ("toko", fetch_toko_daily)):
         try:
-            dates, rows = fn(link["api_key"], bisnis, months)
+            dates, rows = fn(key, bisnis, months)
             db.akar_daily_store(toko, kind, dates, rows)
             log.append(dict(jenis=kind, ok=True, baris=len(rows), bisnis=bisnis))
         except Exception as e:          # gagal satu jenis (izin, bentuk jawaban) tidak menggagalkan sinkron bulanan
@@ -267,6 +274,7 @@ def sync(toko, months=None):
     link = db.akar_link_get(toko)
     if not link or not link["api_key"]:
         raise AkarError("toko ini belum punya kunci Akar")
+    months_in = months
     months = months or default_months()
     log = []
     try:
@@ -282,7 +290,7 @@ def sync(toko, months=None):
         db.akar_link_save(toko, last_error=str(e))
         raise
     db.akar_link_save(toko, last_sync=dt.datetime.now(), last_error="")
-    for d in sync_daily(toko, months):
+    for d in sync_daily(toko, months if months_in else default_months(4)):
         log.append(dict(akun=f"Harian · {d['jenis']}", platform="Akar", bulan=",".join(months), ada=d["ok"],
                         penjualan=0, sku=d.get("baris", 0), catatan=d.get("pesan") or f"{d.get('baris', 0)} baris ({d['bisnis']})"))
     return log

@@ -895,7 +895,9 @@ def _akar_status(toko):
     if not lk:
         return dict(linked=False, stored=stored)
     k = lk["api_key"]
+    k2 = lk.get("api_key_iklan") or ""
     return dict(linked=bool(k), key_hint=(k[:8] + "…" + k[-4:]) if k else "", accounts=lk["accounts"],
+                key_iklan_hint=(k2[:8] + "…" + k2[-4:]) if k2 else "", bisnis=lk.get("bisnis") or "",
                 last_sync=lk["last_sync"], last_error=lk["last_error"], stored=sorted(stored, key=lambda r: (r["month"], r["platform"])))
 
 
@@ -909,6 +911,8 @@ def api_akar(toko: str):
 class AkarIn(BaseModel):
     toko: str
     api_key: Optional[str] = None
+    api_key_iklan: Optional[str] = None     # "" = hapus (pakai kunci utama)
+    bisnis: Optional[str] = None
     aktif: Optional[List[int]] = None
 
 
@@ -927,6 +931,25 @@ def api_akar_save(body: AkarIn, request: Request):
         except akarmod.AkarError as e:
             raise HTTPException(400, f"kunci ditolak Akar: {e}")
         db.akar_link_save(body.toko, api_key=key, accounts=acc, last_error="")
+        lk = db.akar_link_get(body.toko)
+    if body.bisnis is not None:
+        db.akar_link_save(body.toko, bisnis=body.bisnis.strip())
+        lk = db.akar_link_get(body.toko)
+    if body.api_key_iklan is not None:
+        k2 = body.api_key_iklan.strip()
+        if k2:
+            if not k2.startswith("akr_"):
+                raise HTTPException(400, "kunci Open API Akar diawali akr_")
+            bis = lk.get("bisnis") or body.toko
+            try:
+                n = akarmod.check_ads_key(k2, bis)
+            except akarmod.AkarError as e:
+                raise HTTPException(400, f"kunci iklan ditolak Akar: {e}")
+            if not n:
+                raise HTTPException(400, f"kunci iklan bisa dipakai, tapi tidak ada iklan untuk bisnis '{bis}' di perusahaan itu; isi nama bisnis seperti di Akar")
+        if not lk.get("api_key") and k2:
+            raise HTTPException(400, "simpan kunci utama toko dulu")
+        db.akar_link_save(body.toko, api_key_iklan=k2)
         lk = db.akar_link_get(body.toko)
     if body.aktif is not None:
         acc = [dict(a, aktif=a["id"] in set(body.aktif) and a.get("didukung", True)) for a in lk["accounts"]]

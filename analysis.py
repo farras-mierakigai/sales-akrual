@@ -2316,10 +2316,14 @@ def store_performance(O, I, T, ads=None, toko=None, platform="shopee", month=Non
         ab = {}
         for m in ms:
             for lab, d in rows[m]["ads"].items():
-                x = ab.setdefault(lab, {k: None for k in ADS_SUM})
+                x = ab.setdefault(lab, dict({k: None for k in ADS_SUM}, spend_rev=None, spend_clk=None))
                 for k in ADS_SUM:
                     if d.get(k) is not None:
                         x[k] = (x[k] or 0) + f[m] * d[k] / n
+                if d.get("revenue") is not None:      # ROAS pembanding hanya dari bulan yang punya omzet iklan
+                    x["spend_rev"] = (x["spend_rev"] or 0) + f[m] * d["spend"] / n
+                if d.get("clicks"):
+                    x["spend_clk"] = (x["spend_clk"] or 0) + f[m] * d["spend"] / n
         return b, ab
 
     def ads_view(cur_ads, b_ads, penjualan):
@@ -2331,8 +2335,8 @@ def store_performance(O, I, T, ads=None, toko=None, platform="shopee", month=Non
                             pct_penjualan=_ratio(c.get("spend"), penjualan),
                             impressions=c.get("impressions"), clicks=c.get("clicks"), ctr=_ratio(c.get("clicks"), c.get("impressions")),
                             cpc=_ratio(c.get("spend"), c.get("clicks")), orders=c.get("orders"), revenue=c.get("revenue"),
-                            roas=_ratio(c.get("revenue"), c.get("spend")), b_roas=_ratio(b.get("revenue"), b.get("spend")),
-                            b_ctr=_ratio(b.get("clicks"), b.get("impressions")), b_cpc=_ratio(b.get("spend"), b.get("clicks"))))
+                            roas=_ratio(c.get("revenue"), c.get("spend")), b_roas=_ratio(b.get("revenue"), b.get("spend_rev")),
+                            b_ctr=_ratio(b.get("clicks"), b.get("impressions")), b_cpc=_ratio(b.get("spend_clk"), b.get("clicks"))))
         return res
 
     def bench_months_for(m):
@@ -2446,7 +2450,7 @@ def ads_recommendations(cur, bench, ads_rows):
     v_chg = (vol - b_vol) / b_vol if vol is not None and b_vol else None
     for r in ads_rows:
         k = r["kanal"]
-        if r["roas"] is not None and r["b_roas"] and (r["roas"] - r["b_roas"]) / r["b_roas"] <= -STORE_FLAG:
+        if r["roas"] is not None and r["b_roas"] and r["b_roas"] >= 0.5 and (r["roas"] - r["b_roas"]) / r["b_roas"] <= -STORE_FLAG:
             recs.append(dict(var="iklan", level="bad", rp=None, products=[],
                              title=f"ROAS {k} turun ke {fmt_id(round(r['roas'], 2))} (rata-rata 3 bulan {fmt_id(round(r['b_roas'], 2))})",
                              why=f"Omzet iklan per Rp1 biaya {k} turun ≥ 10%.",
