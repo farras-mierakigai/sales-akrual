@@ -121,6 +121,31 @@ def test_monthly():
     assert [m["month"] for m in MJ2["months"]] == ["2026-01", "2026-02"]
 
 
+def test_month_detail():
+    O = pd.DataFrame([
+        _o("2026-05-02", "X", 300000, 40000, qty=3),     # 100rb/unit (normal)
+        _o("2026-05-03", "X", 80000, 40000, qty=1),      # 80rb < 93% → promo
+        _o("2026-05-04", "X", 0, 40000, qty=1),          # gratis
+        _o("2026-05-05", "X", 120000, 40000, qty=1),     # 120rb: 1/6 unit = 16,7% ≥ 10% → harga normal tertinggi = 120rb
+        _o("2026-05-06", "X", 50000, 40000, qty=1, ch="TikTok"),
+    ])
+    oid = O["order_id"].tolist()
+    # order 1 cair neto 80% → potongan 20%; order lain Shopee belum cair → rata-rata Shopee bulan itu (20%)
+    I = pd.DataFrame([dict(order_id=oid[0], is_retur=False, neto=240000.0, harga_produk=300000.0)])
+    ads = {"channels": ["SA"], "attribution": {"SA": "shopee"}, "months": {"2026-05": {"SA": 50000}}}
+    D = analysis.product_month_detail(O, I, ads, "shopee", "X", True)
+    m = D["items"][0]["months"]["2026-05"]
+    # normal = 120rb → promo = < 111.600: 100rb×3 + 80rb ikut promo
+    assert m["harga_normal"] == 120000 and m["unit_normal"] == 1, m
+    assert m["unit_promo"] == 4 and m["harga_promo"] == 95000 and m["unit_gratis"] == 1 and m["unit"] == 6, m
+    assert m["bruto"] == 500000 and abs(m["mp"] - 100000) < 1, m
+    assert m["hpp"] == 240000 and abs(m["laba_kotor"] - 160000) < 1
+    assert abs(m["iklan"] - 50000) < 1 and abs(m["laba_iklan"] - 110000) < 1, m   # ACR Shopee = 50rb / 500rb bruto Shopee
+    assert D["items"][0]["moving"] is None or D["items"][0]["moving"].endswith("MOVING")
+    wb = analysis.export_performance_xlsx("tes", O, "all", None, None, I=I, ads=ads)
+    assert "Dasar per produk" in wb.sheetnames
+
+
 if __name__ == "__main__":
     for k, f in list(globals().items()):
         if k.startswith("test_") and callable(f):

@@ -292,7 +292,7 @@ tr.tk-row{cursor:pointer}tr.tk-row:hover td{background:var(--bg2)}
     <div id="pfMonthly" style="display:none">
       <div class="note" id="pfMNote"></div>
       <div class="card"><h2>Jumlah item per label tiap bulan</h2><div class="desc">Tiap bulan diklasifikasi sendiri dengan aturan yang sama, dibanding <b>bulan sebelumnya</b>. Bulan yang masih berjalan dibanding tanggal yang sama di bulan sebelumnya (mis. 1–17 Des vs 1–17 Nov). Bawaan dari <b>Januari tahun berjalan</b>; isi tanggal di filter atas untuk rentang lain.</div><div class="tblwrap"><table id="tblPfMSum"></table></div></div>
-      <div class="card"><div class="row" style="justify-content:space-between"><div><h2>Label per item tiap bulan</h2><div class="desc">Isi sel: label · kelas · omzet bulan itu · tren vs bulan sebelumnya. Sel kosong = tidak terjual dan tidak terjual juga di bulan sebelumnya. Urut omzet bulan terakhir.</div></div><div class="row"><select id="pfMLabel"><option value="">Semua label (bulan terakhir)</option></select><input type="text" id="pfMSearch" placeholder="🔍 cari item…" style="min-width:200px"><button id="btnPfMX">⬇ Excel</button></div></div><div class="tblwrap" style="max-height:70vh"><table id="tblPfM"></table></div></div>
+      <div class="card"><div class="row" style="justify-content:space-between"><div><h2>Label per item tiap bulan</h2><div class="desc">Isi sel: label · kelas · omzet bulan itu · tren vs bulan sebelumnya. Sel kosong = tidak terjual dan tidak terjual juga di bulan sebelumnya. Urut omzet bulan terakhir. <b>Klik nama produk</b> untuk melihat dasar angkanya per bulan: harga normal/promo, unit, potongan marketplace, HPP, iklan, sampai laba setelah iklan.</div></div><div class="row"><select id="pfMLabel"><option value="">Semua label (bulan terakhir)</option></select><input type="text" id="pfMSearch" placeholder="🔍 cari item…" style="min-width:200px"><button id="btnPfMX">⬇ Excel</button></div></div><div class="tblwrap" style="max-height:70vh"><table id="tblPfM"></table></div></div>
     </div>
     <div id="pfBody" style="display:none">
       <div class="note" id="pfNote"></div>
@@ -731,7 +731,7 @@ async function loadSummary(){
   const q=qs({platform:$('#platform').value});
   $('#loadinfo').textContent='menghitung…'; $('#btnLoad').disabled=true;
   // tab yang sedang terbuka diminta bersamaan dengan ringkasan (tidak menunggu ringkasan selesai)
-  REP=null; GEO=null; if(document.querySelector('#p-repeat').classList.contains('on')) loadRepeat(); if(document.querySelector('#p-geo').classList.contains('on')) loadGeo(); HRG=null; if(document.querySelector('#p-harga').classList.contains('on')) loadHarga(); PF=null; PFM=null; if(document.querySelector('#p-performa').classList.contains('on')) pfShow();
+  REP=null; GEO=null; if(document.querySelector('#p-repeat').classList.contains('on')) loadRepeat(); if(document.querySelector('#p-geo').classList.contains('on')) loadGeo(); HRG=null; if(document.querySelector('#p-harga').classList.contains('on')) loadHarga(); PF=null; PFM=null; PFD.data={}; if(document.querySelector('#p-performa').classList.contains('on')) pfShow();
   try{ DATA=await api('/api/summary?'+q); render(); $('#loadinfo').textContent=DATA.rows.length+' bulan · '+DATA.files.length+' file'; }
   catch(e){ toast('gagal: '+e.message); $('#loadinfo').textContent=''; }
   finally{ $('#btnLoad').disabled=false; }
@@ -1201,6 +1201,43 @@ function renderPerformaBulan(){
   sel.value=[...sel.options].some(o=>o.value===cur)?cur:'';
   renderPfMTable();
 }
+const PFD={open:new Set(),data:{}};
+const PFD_ROWS=[['HARGA JUAL'],['Harga normal (rata-rata per unit)','harga_normal','Rp'],['Harga promo (rata-rata per unit)','harga_promo','Rp'],
+  ['UNIT TERJUAL'],['Terjual di harga normal','unit_normal','unit'],['Terjual di harga promo','unit_promo','unit'],['Total unit','unit','unit',1],
+  ['HITUNGAN LABA (Rupiah)'],['Penjualan (bruto)','bruto','Rp'],['dikurangi potongan marketplace','mp','Rp-'],['dikurangi modal barang (HPP)','hpp','Rp-'],
+  ['= Laba kotor (sebelum iklan)','laba_kotor','Rp',1],['dikurangi iklan (ACR channel × bruto)','iklan','Rp-'],['= LABA SETELAH IKLAN','laba_iklan','Rp',1],
+  ['Laba setelah iklan per unit','laba_iklan_unit','Rp',1],['Margin setelah iklan','margin_iklan_pct','%'],['% bruto sudah cair (sisanya taksiran potongan)','settled_pct','%']];
+function pfDetailHtml(id,r){
+  const D=PFD.data[id];
+  if(!D) return '<div class="small" style="padding:10px">memuat dasar per bulan…</div>';
+  if(D.err) return `<div class="small" style="padding:10px">gagal: ${D.err}</div>`;
+  const it=D.items[0]; if(!it) return '<div class="small" style="padding:10px">Tidak ada penjualan di rentang ini.</div>';
+  const ms=D.months, mv={'FAST MOVING':'ok','SLOW MOVING':'warn','VERY SLOW MOVING':'bad'}[it.moving]||'';
+  const v=(x,u)=>x==null?'':(u==='%'?pct(x):fmt(u==='Rp-'?-x:x));
+  let h=`<div style="padding:10px 12px 6px"><b>${it.item}</b> · HPP ${it.hpp_unit?fmtRp(it.hpp_unit):'–'}`
+    +(it.moving?` · <span class="pill ${mv}">${it.moving}</span> <span class="small">${fmt(it.unit_avg3)} unit/bln rata-rata ${it.last3.map(monthLabel).join(', ')}</span>`:'')
+    +`<div class="small" style="white-space:normal;max-width:900px">Harga normal = titik harga tertinggi yang menyumbang ≥ 10% unit bulan itu; promo = di bawah 93% harga normal; gratis tidak dihitung. Potongan marketplace dari laporan penghasilan (order belum cair: rata-rata channel bulan itu). Iklan = ACR channel bulan itu × bruto produk (dari tab Iklan). Platform & filter mengikuti pilihan di atas.</div></div>`;
+  h+='<table style="margin:0 12px;width:calc(100% - 24px)"><tr><th class="l">'+'</th><th></th>'+ms.map(m=>`<th>${monthLabel(m)}</th>`).join('')+'</tr>';
+  h+='<tr><td class="l"><b>Label performa</b></td><td></td>'+ms.map(m=>{const c=r.cells[m]; return `<td style="white-space:nowrap">${c?`${PF_ICON[c.label]} ${c.cls||'–'}`:''}</td>`}).join('')+'</tr>';
+  for(const [name,k,u,b] of PFD_ROWS){
+    if(!k){ h+=`<tr style="background:#EFEFF1"><td class="l" colspan="${ms.length+2}"><b>${name}</b></td></tr>`; continue; }
+    if(!it.mapped&&['hpp','laba_kotor','laba_iklan','laba_iklan_unit','margin_iklan_pct'].includes(k)) continue;
+    h+=`<tr${b?' style="background:#EFE9FF;font-weight:600"':''}><td class="l">${name}</td><td class="small">${u==='Rp-'?'Rp':u}</td>`+ms.map(m=>{const x=(it.months[m]||{})[k]; const neg=(k==='laba_iklan'||k==='laba_kotor'||k==='laba_iklan_unit')&&x<0; return `<td${neg?' style="color:var(--bad)"':''}>${v(x,u)}</td>`}).join('')+'</tr>';
+  }
+  if(!it.mapped) h+=`<tr><td class="l small" colspan="${ms.length+2}">Item ini belum dipetakan ke HPP, jadi HPP & laba tidak bisa dihitung. Petakan di tab HPP &amp; Laba.</td></tr>`;
+  return h+'</table>';
+}
+async function pfToggle(r){
+  const id=(r.mapped?'1':'0')+'|'+r.item;
+  if(PFD.open.has(id)){ PFD.open.delete(id); renderPfMTable(); return; }
+  PFD.open.add(id); renderPfMTable();
+  if(PFD.data[id]) return;
+  try{ PFD.data[id]=await api('/api/performa/detail?'+qs({platform:$('#platform').value,item:r.item,mapped:r.mapped?1:0})); }
+  catch(e){ PFD.data[id]={err:e.message}; }
+  renderPfMTable();
+}
+document.addEventListener('click',e=>{ const a=e.target.closest('.pfm-it'); if(!a) return; e.preventDefault(); pfToggle(PFM_SHOWN[+a.dataset.i]); });
+let PFM_SHOWN=[];
 function renderPfMTable(){
   if(!PFM) return;
   const ms=PFM.months, lk=ms[ms.length-1].month, L=$('#pfMLabel').value, q=$('#pfMSearch').value.trim().toLowerCase();
@@ -1208,9 +1245,11 @@ function renderPfMTable(){
   const rows=PFM.rows.filter(r=>(!L||(L==='~'?changed(r):(r.cells[lk]||{}).label===L))&&(!q||r.item.toLowerCase().includes(q)));
   const esc=s=>String(s).replace(/[&<>"]/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
   const cell=c=>!c?'<td></td>':`<td style="text-align:left;white-space:nowrap"><span class="pill ${PF_PILL[c.label]}" title="${c.label}">${PF_ICON[c.label]} ${c.label}</span><div class="small">${c.cls||'–'} · ${fmtJt(c.bruto)}${c.trend_pct==null?'':` · <span style="color:${c.trend_pct<0?'var(--bad)':'var(--good)'}">${c.trend_pct>=0?'▲':'▼'}${pct(Math.abs(c.trend_pct))}</span>`}</div></td>`;
-  const shown=rows.slice(0,300);
+  const shown=rows.slice(0,300); PFM_SHOWN=shown;
   $('#tblPfM').innerHTML='<tr><th class="l">Item HPP / listing</th>'+ms.map(m=>`<th class="l">${monthLabel(m.month)}${m.partial?'*':''}</th>`).join('')+'</tr>'
-    +shown.map(r=>`<tr><td class="l" style="min-width:220px">${esc(r.item)}${r.mapped?'':' <span class="pill">belum dipetakan</span>'}</td>`+ms.map(m=>cell(r.cells[m.month])).join('')+'</tr>').join('')
+    +shown.map((r,i)=>{const id=(r.mapped?'1':'0')+'|'+r.item, open=PFD.open.has(id);
+      return `<tr><td class="l" style="min-width:220px"><a href="#" class="pfm-it" data-i="${i}" title="lihat dasar per bulan">${open?'▾':'▸'} ${esc(r.item)}</a>${r.mapped?'':' <span class="pill">belum dipetakan</span>'}</td>`+ms.map(m=>cell(r.cells[m.month])).join('')+'</tr>'
+        +(open?`<tr><td colspan="${ms.length+1}" style="padding:0 0 14px 0;background:#FAFAFB">${pfDetailHtml(id,r)}</td></tr>`:'');}).join('')
     +(rows.length>shown.length?`<tr><td class="l" colspan="${ms.length+1}">… ${fmt(rows.length-shown.length)} item lagi — pakai pencarian/filter atau unduh Excel.</td></tr>`:'')
     +(rows.length?'':`<tr><td class="l" colspan="${ms.length+1}">Tidak ada item untuk filter ini.</td></tr>`);
 }

@@ -1805,7 +1805,7 @@ def fmt_id(x):
     return s.replace(",", "§").replace(".", ",").replace("§", ".")
 
 
-def export_performance_xlsx(toko, O, platform="all", d_from=None, d_to=None):
+def export_performance_xlsx(toko, O, platform="all", d_from=None, d_to=None, I=None, ads=None):
     import openpyxl
     from openpyxl.styles import Font, PatternFill
     P = product_performance(O, None, platform, d_from, d_to)
@@ -1858,6 +1858,9 @@ def export_performance_xlsx(toko, O, platform="all", d_from=None, d_to=None):
             for rr in range(2, wm.max_row + 1):
                 wm[f"{col}{rr}"].number_format = "#,##0"
         wm.freeze_panes = "B2"
+    D = product_month_detail(O, I, ads, platform, None, True, d_from, d_to)
+    if D["items"]:
+        export_detail_sheet(wb, D, {(r["item"], r["mapped"]): r["cells"] for r in M["rows"]} if M["months"] else None)
     s = wb.create_sheet("Ringkasan label")
     s.append(["Label", "Jumlah item", "Omzet", "% omzet", "Laba kotor"])
     for c in s[1]:
@@ -1871,3 +1874,204 @@ def export_performance_xlsx(toko, O, platform="all", d_from=None, d_to=None):
     for col in "BCDE":
         s.column_dimensions[col].width = 15
     return wb
+
+
+# ---------------------------------------------------------------- dasar per bulan (angka di balik label)
+# metode mengikuti Evaluasi-Harga-vs-Penjualan-Eltahj (Farras 2026-12): harga normal = titik harga tertinggi yang
+# menyumbang ≥ 10% unit produk di bulan itu; promo = terjual < 93% harga normal; barang gratis tidak masuk normal/promo.
+PERF_NORMAL_MIN_SHARE = 0.10
+PERF_PROMO_BELOW = 0.93
+PERF_FAST, PERF_SLOW = 100, 10      # unit/bulan: FAST MOVING ≥ 100, SLOW 10–99, VERY SLOW < 10
+
+
+def _detail_months(O, d_from=None, d_to=None):
+    last = pd.Timestamp(O["created"].max()).normalize() if len(O) and O["created"].notna().any() else pd.Timestamp.today().normalize()
+    hi = min(pd.Timestamp(d_to).normalize(), last) if d_to else last
+    first = pd.Timestamp(d_from).normalize().replace(day=1) if d_from else hi.replace(month=1, day=1)
+    ms, m = [], first
+    while m <= hi:
+        ms.append(m.strftime("%Y-%m"))
+        m = m + pd.DateOffset(months=1)
+    partial = hi < hi + pd.offsets.MonthEnd(0)
+    return ms, hi, partial
+
+
+def moving_class(units_per_month):
+    if units_per_month is None:
+        return None
+    return "FAST MOVING" if units_per_month >= PERF_FAST else ("SLOW MOVING" if units_per_month >= PERF_SLOW else "VERY SLOW MOVING")
+
+
+def product_month_detail(O, I=None, ads=None, platform="all", item=None, mapped=True, d_from=None, d_to=None):
+    """Angka dasar per bulan untuk satu item (item HPP, atau judul listing bila mapped=False): harga normal & promo
+    rata-rata per unit, unit di harga normal/promo, bruto, potongan marketplace (1 − neto/harga produk dari laporan
+    penghasilan; order belum cair memakai rata-rata channel bulan itu, lalu rata-rata channel semua data), HPP,
+    laba kotor, iklan (ACR channel bulan itu × bruto produk), laba setelah iklan. item=None → semua item (untuk Excel)."""
+    O = _cols(O, ["platform", "channel", "order_id", "created", "month", "is_unpaid", "is_batal", "is_retur", "product", "qty",
+                  "bruto", "hpp_item", "hpp_unit"])
+    I = _cols(I, ["order_id", "is_retur", "neto", "harga_produk"]) if I is not None else pd.DataFrame()
+    months, hi, partial = _detail_months(O, d_from, d_to)
+    empty = dict(months=months, partial=partial, items=[])
+    if not len(O) or not months:
+        return empty
+    O = O[(~O["is_unpaid"]) & (~O["is_batal"]) & (~O["is_retur"]) & (O["qty"] > 0)].copy()
+    O["month"] = O["created"].dt.strftime("%Y-%m")
+    O = O[O["month"].isin(months) & (O["created"] < hi + pd.Timedelta(days=1))]
+    if not len(O):
+        return empty
+    for c in ("hpp_item", "product"):
+        O[c] = O[c].fillna("").astype(str)
+    O["hpp_unit"] = O["hpp_unit"].fillna(0.0)
+    # ACR per (bulan, channel) dari semua channel (sebelum filter platform)
+    acr = {}
+    for m in months:
+        pc, _ = _ads_pct_by_channel(O, ads, [m])
+        for ch, v in pc.items():
+            acr[(m, ch)] = (v or 0.0) / 100.0
+    # rasio neto/harga produk per order
+    ratio = pd.Series(dtype=float)
+    if len(I):
+        I_ok = I[~I["is_retur"]] if "is_retur" in I else I
+        g = I_ok.groupby("order_id").agg(n=("neto", "sum"), h=("harga_produk", "sum"))
+        g = g[g["h"] > 0]
+        ratio = (g["n"] / g["h"]).clip(-1.0, 1.5)
+    O["rt"] = O["order_id"].map(ratio)
+    st = O[O["rt"].notna()]
+    def _rate(df):
+        b = df["bruto"].sum()
+        return float((df["bruto"] * (1 - df["rt"])).sum() / b) if b > 0 else None
+    rate_cm = {k: _rate(x) for k, x in st.groupby(["channel", "month"])}
+    rate_c = {k: _rate(x) for k, x in st.groupby("channel")}
+    O["mp_rate"] = [1 - r if pd.notna(r) else (rate_cm.get((c, m)) if rate_cm.get((c, m)) is not None else (rate_c.get(c) or 0.0))
+                    for r, c, m in zip(O["rt"], O["channel"], O["month"])]
+    O["iklan"] = O["bruto"] * [acr.get((m, c), 0.0) for m, c in zip(O["month"], O["channel"])]
+    O["mp"] = O["bruto"] * O["mp_rate"]
+    O = _channel_filter(O, platform)
+    O["mapped"] = O["hpp_item"].str.strip() != ""
+    O["key"] = O["hpp_item"].where(O["mapped"], O["product"])
+    if item is not None:
+        O = O[(O["key"] == item) & (O["mapped"] == bool(mapped))]
+    O["u"] = (O["bruto"] / O["qty"]).round(0)
+
+    full = months[:-1] if partial else months
+    last3 = full[-3:]
+    items = []
+    for (key, is_mapped), x in O.groupby(["key", "mapped"], sort=False):
+        per = {}
+        for m, y in x.groupby("month"):
+            paid = y[y["u"] > 0]
+            pts = paid.groupby("u")["qty"].sum()
+            tot_paid = float(pts.sum())
+            normal_pt = float(pts[pts >= PERF_NORMAL_MIN_SHARE * tot_paid].index.max()) if tot_paid > 0 else 0.0
+            is_promo = paid["u"] < PERF_PROMO_BELOW * normal_pt
+            nr, pr = paid[~is_promo], paid[is_promo]
+            qn, qp = float(nr["qty"].sum()), float(pr["qty"].sum())
+            qty = float(y["qty"].sum())
+            bruto = float(y["bruto"].sum())
+            hpp = float((y["qty"] * y["hpp_unit"]).sum()) if is_mapped else None
+            mp = float(y["mp"].sum())
+            iklan = float(y["iklan"].sum())
+            lk = bruto - mp - hpp if hpp is not None else None
+            lsi = lk - iklan if lk is not None else None
+            per[m] = dict(harga_normal=round(float(nr["bruto"].sum()) / qn) if qn else None,
+                          harga_promo=round(float(pr["bruto"].sum()) / qp) if qp else None,
+                          unit_normal=qn, unit_promo=qp, unit_gratis=qty - qn - qp, unit=qty,
+                          bruto=bruto, mp=mp, mp_pct=round(100.0 * mp / bruto, 1) if bruto else None,
+                          hpp=hpp, laba_kotor=lk, iklan=iklan, acr_pct=round(100.0 * iklan / bruto, 1) if bruto else None,
+                          laba_iklan=lsi, laba_iklan_unit=round(lsi / qty) if lsi is not None and qty else None,
+                          margin_iklan_pct=round(100.0 * lsi / bruto, 1) if lsi is not None and bruto else None,
+                          settled_pct=round(100.0 * float(y.loc[y["rt"].notna(), "bruto"].sum()) / bruto, 1) if bruto else None)
+        u3 = [per.get(m, {}).get("unit", 0.0) for m in last3]
+        avg3 = round(sum(u3) / len(u3), 1) if u3 else None
+        hu = float(x.loc[x["hpp_unit"] > 0, "hpp_unit"].median()) if is_mapped and (x["hpp_unit"] > 0).any() else None
+        items.append(dict(item=key, mapped=bool(is_mapped), hpp_unit=round(hu) if hu else None,
+                          unit_avg3=avg3, moving=moving_class(avg3), last3=last3,
+                          total_unit=float(x["qty"].sum()), total_bruto=float(x["bruto"].sum()), months=per))
+    items.sort(key=lambda d: -d["total_bruto"])
+    return dict(months=months, partial=partial, items=items,
+                rules=dict(normal_min_share=PERF_NORMAL_MIN_SHARE, promo_below=PERF_PROMO_BELOW, fast=PERF_FAST, slow=PERF_SLOW))
+
+
+DETAIL_ROWS = [
+    ("HARGA JUAL", None, None),
+    ("Harga normal (rata-rata per unit)", "harga_normal", "Rp"),
+    ("Harga promo (rata-rata per unit)", "harga_promo", "Rp"),
+    ("UNIT TERJUAL", None, None),
+    ("Terjual di harga normal", "unit_normal", "unit"),
+    ("Terjual di harga promo", "unit_promo", "unit"),
+    ("Total unit", "unit", "unit"),
+    ("HITUNGAN LABA (Rupiah)", None, None),
+    ("Penjualan (bruto)", "bruto", "Rp"),
+    ("dikurangi potongan marketplace", "mp", "Rp-"),
+    ("dikurangi modal barang (HPP)", "hpp", "Rp-"),
+    ("= Laba kotor (sebelum iklan)", "laba_kotor", "Rp"),
+    ("dikurangi iklan (ACR channel × bruto)", "iklan", "Rp-"),
+    ("= LABA SETELAH IKLAN", "laba_iklan", "Rp"),
+    ("Laba setelah iklan per unit", "laba_iklan_unit", "Rp"),
+    ("Margin setelah iklan", "margin_iklan_pct", "%"),
+]
+
+
+def export_detail_sheet(wb, D, labels=None):
+    """Sheet 'Dasar per produk': satu blok per item (bulan sebagai kolom), format seperti evaluasi harga vs penjualan."""
+    from openpyxl.styles import Font, PatternFill, Alignment
+    ws = wb.create_sheet("Dasar per produk")
+    ms = D["months"]
+    mlab = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"]
+    ws["A1"] = ("Tiap produk: harga jual, unit terjual, lalu hitungan laba dari atas ke bawah (penjualan − potongan marketplace − "
+                "modal barang − iklan = laba setelah iklan). Harga normal = titik harga tertinggi yang menyumbang ≥ 10% unit bulan itu; "
+                "promo = di bawah 93% harga normal. Iklan = ACR channel bulan itu × bruto produk. FAST MOVING ≥ 100 unit/bulan, "
+                "SLOW 10–99, VERY SLOW < 10 (rata-rata 3 bulan penuh terakhir). Sel kosong = tidak ada penjualan.")
+    ws["A1"].alignment = Alignment(wrap_text=True, vertical="top")
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=2 + len(ms))
+    ws.row_dimensions[1].height = 60
+    head = PatternFill("solid", fgColor="5E1AF1"); sec = PatternFill("solid", fgColor="EFEFF1"); bold = PatternFill("solid", fgColor="EFE9FF")
+    r = 3
+    for it in D["items"]:
+        mv = f"  ({fmt_id(it['unit_avg3'] or 0)} unit/bln · {it['moving']})" if it["moving"] else ""
+        ws.cell(r, 1, it["item"] + ("" if it["mapped"] else " (belum dipetakan)") + mv)
+        ws.cell(r, 2, f"HPP {fmt_id(it['hpp_unit'])}" if it["hpp_unit"] else "HPP –")
+        for j, m in enumerate(ms):
+            ws.cell(r, 3 + j, mlab[int(m[5:]) - 1] + " " + m[2:4])
+        for c in ws[r][:2 + len(ms)]:
+            c.fill = head; c.font = Font(bold=True, color="FFFFFF")
+        r += 1
+        if labels is not None:
+            cells = labels.get((it["item"], it["mapped"]), {})
+            ws.cell(r, 1, "Label performa (kelas · label)").font = Font(bold=True)
+            for j, m in enumerate(ms):
+                c = cells.get(m)
+                if c:
+                    ws.cell(r, 3 + j, f"{c['cls'] or '–'} · {c['label']}")
+            r += 1
+        for name, k, unit in DETAIL_ROWS:
+            ws.cell(r, 1, name)
+            if k is None:
+                for c in ws[r][:2 + len(ms)]:
+                    c.fill = sec; c.font = Font(bold=True)
+                r += 1
+                continue
+            ws.cell(r, 2, {"Rp-": "Rp"}.get(unit, unit))
+            for j, m in enumerate(ms):
+                v = (it["months"].get(m) or {}).get(k)
+                if v is None:
+                    continue
+                if unit == "Rp-":
+                    v = -v
+                cell = ws.cell(r, 3 + j, v / 100.0 if unit == "%" else v)
+                cell.number_format = "0.0%" if unit == "%" else "#,##0"
+            if name.startswith("=") or name == "Total unit":
+                for c in ws[r][:2 + len(ms)]:
+                    c.font = Font(bold=True); c.fill = bold
+            r += 1
+        r += 1
+    ws.column_dimensions["A"].width = 52; ws.column_dimensions["B"].width = 12
+    for j in range(len(ms)):
+        ws.column_dimensions[openpyxl_col(3 + j)].width = 13
+    ws.freeze_panes = "C3"
+    return ws
+
+
+def openpyxl_col(i):
+    from openpyxl.utils import get_column_letter
+    return get_column_letter(i)

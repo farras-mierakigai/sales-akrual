@@ -1110,10 +1110,19 @@ def api_performa_bulanan(toko: str, platform: str = "all", d_from: Optional[str]
     return cached("performa_bulanan", toko, dict(platform=platform, d_from=d_from, d_to=d_to), compute)
 
 
+@app.get("/api/performa/detail")
+def api_performa_detail(toko: str, item: str, mapped: int = 1, platform: str = "all", d_from: Optional[str] = None,
+                        d_to: Optional[str] = None):
+    def compute():
+        O, I, A, files, raw = get_data(toko)
+        return analysis.product_month_detail(O, I, adsmod.load(toko), platform, item, bool(mapped), d_from, d_to)
+    return cached("performa_detail", toko, dict(item=item, mapped=mapped, platform=platform, d_from=d_from, d_to=d_to), compute)
+
+
 @app.get("/api/performa.xlsx")
 def api_performa_xlsx(toko: str, platform: str = "all", d_from: Optional[str] = None, d_to: Optional[str] = None):
     O, I, A, files, raw = get_data(toko)
-    wb = analysis.export_performance_xlsx(toko, O, platform, d_from, d_to)
+    wb = analysis.export_performance_xlsx(toko, O, platform, d_from, d_to, I=I, ads=adsmod.load(toko))
     buf = io.BytesIO(); wb.save(buf); buf.seek(0)
     name = f"Performa produk {toko} {platform} {d_from or ''}-{d_to or ''}.xlsx".replace("  ", " ")
     return StreamingResponse(buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
