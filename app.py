@@ -1110,6 +1110,14 @@ def api_performa_bulanan(toko: str, platform: str = "all", d_from: Optional[str]
     return cached("performa_bulanan", toko, dict(platform=platform, d_from=d_from, d_to=d_to), compute)
 
 
+@app.get("/api/toko-performa")
+def api_toko_performa(toko: str, platform: str = "shopee", month: Optional[str] = None):
+    def compute():
+        O, I, A, files, raw = get_data(toko)
+        return analysis.store_performance(O, I, db.load_traffic(toko), adsmod.load(toko), toko, platform, month)
+    return cached("toko_performa", toko, dict(platform=platform, month=month), compute)
+
+
 @app.get("/api/performa/detail")
 def api_performa_detail(toko: str, item: str, mapped: int = 1, platform: str = "all", d_from: Optional[str] = None,
                         d_to: Optional[str] = None):

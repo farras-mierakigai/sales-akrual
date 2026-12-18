@@ -62,7 +62,7 @@ def _find_header_row(rows, must_have):
 # ---------------------------------------------------------------- deteksi
 
 def detect(path):
-    """→ 'shopee_orders' | 'shopee_income' | 'tiktok_orders' | 'tiktok_income' | 'tiktok_unsettled' | None"""
+    """→ 'shopee_orders' | 'shopee_income' | 'tiktok_orders' | 'tiktok_income' | 'tiktok_unsettled' | 'shopee_traffic' | None"""
     low = path.lower()
     if low.endswith(".csv"):
         with open(path, "rb") as fh:
@@ -80,6 +80,10 @@ def detect(path):
         names = wb.sheetnames
         if any(n.startswith("Penghasilan") for n in names) and "Summary" in names:
             return "shopee_income"
+        if TRAFFIC_SHEET in names:
+            hdr = {_s(c) for c in _sheet_rows(wb[TRAFFIC_SHEET], 1)[0]} if wb[TRAFFIC_SHEET].max_row else set()
+            if "Kode Produk" in hdr and "Pengunjung Produk (Kunjungan)" in hdr:
+                return "shopee_traffic"
         if "Income" in names and "Summary" in names:
             return "shopee_income"
         ws = wb.worksheets[0]
@@ -700,6 +704,62 @@ def tiktok_income_summary(wb):
     return out
 
 
+# ---------------------------------------------------------------- Shopee Performa Produk (traffic per produk)
+
+TRAFFIC_SHEET = "Produk dengan Performa Terbaik"
+TRAFFIC_MAP = {   # kolom file Seller Centre → kolom kanonis
+    "Jumlah Produk Dilihat": "dilihat", "Produk Diklik": "diklik", "Pengunjung Produk (Kunjungan)": "pengunjung",
+    "Halaman Produk Dilihat": "halaman", "Pengunjung Melihat Tanpa Membeli": "tanpa_beli", "Klik Pencarian": "klik_cari",
+    "Suka": "suka", "Pengunjung Produk (Menambahkan Produk ke Keranjang)": "keranjang_pengunjung",
+    "Dimasukkan ke Keranjang (Produk)": "keranjang_produk",
+    "Pesanan Dibuat": "pesanan_dibuat", "Pesanan Siap Dikirim": "pesanan_siap",
+    "Produk (Pesanan Dibuat)": "unit_dibuat", "Produk (Pesanan Siap Dikirim)": "unit_siap",
+    "Total Pembeli (Pesanan Dibuat)": "pembeli_dibuat", "Total Pembeli (Pesanan Siap Dikirim)": "pembeli_siap",
+    "Total Penjualan (Pesanan Dibuat) (IDR)": "penjualan_dibuat", "Penjualan (Pesanan Siap Dikirim) (IDR)": "penjualan_siap",
+}
+
+
+def traffic_period(path):
+    """Periode file Performa Produk dari namanya: parentskudetail.YYYYMMDD_YYYYMMDD(...).xlsx → (awal, akhir) Timestamp."""
+    m = re.search(r"(20\d{6})_(20\d{6})", os.path.basename(path))
+    if not m:
+        raise ValueError("nama file Performa Produk Shopee harus memuat periode, mis. parentskudetail.20261101_20261130.xlsx "
+                         "(jangan ganti nama file hasil unduhan Seller Centre)")
+    return pd.Timestamp(m.group(1)), pd.Timestamp(m.group(2))
+
+
+def parse_shopee_traffic(path):
+    """Performa Produk Seller Centre (Analitik > Produk > Performa Produk, ekspor per bulan): satu baris per produk
+    (baris variasi dibuang, Shopee tidak membagi dilihat/klik/pengunjung per variasi)."""
+    d0, d1 = traffic_period(path)
+    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    try:
+        rows = list(wb[TRAFFIC_SHEET].iter_rows(values_only=True))
+    finally:
+        wb.close()
+    if not rows:
+        return pd.DataFrame()
+    hdr = [_s(c) for c in rows[0]]
+    ix = {}
+    for i, h in enumerate(hdr):
+        ix.setdefault(h, i)          # "Kode Variasi" muncul dua kali: yang pertama = kode variasi Shopee
+    out = []
+    for r in rows[1:]:
+        if not r or not _s(r[ix["Kode Produk"]]):
+            continue
+        var = _s(r[ix["Kode Variasi"]]) if "Kode Variasi" in ix else "-"
+        if var not in ("", "-"):
+            continue
+        rec = dict(platform=SHOPEE, kode_produk=_s(r[ix["Kode Produk"]]), product=_s(r[ix["Produk"]]),
+                   status=_s(r[ix["Status Produk Saat Ini"]]) if "Status Produk Saat Ini" in ix else "",
+                   period_from=d0, period_to=d1)
+        for src, k in TRAFFIC_MAP.items():
+            rec[k] = to_num(r[ix[src]]) if src in ix else 0.0
+        rec["line_key"] = f"traffic|{rec['kode_produk']}|{d0:%Y%m%d}|{d1:%Y%m%d}"
+        out.append(rec)
+    return pd.DataFrame(out)
+
+
 # ---------------------------------------------------------------- entry point + cache
 
 PARSER_VERSION = "15"   # 13: kolom wilayah pembeli (province, city); 14: + kecamatan (district, Shopee dari Alamat Pengiriman); 15: income Shopee format baru (Biaya Administrasi termasuk PPN, Biaya Pembayaran)
@@ -710,6 +770,7 @@ KINDS = {
     "tiktok_orders": "TikTok/Tokopedia · Semua Pesanan",
     "tiktok_income": "TikTok/Tokopedia · Laporan Penghasilan",
     "tiktok_unsettled": "TikTok · Belum settle (estimasi resmi)",
+    "shopee_traffic": "Shopee · Performa Produk (traffic)",
     "corrupt": "⚠ FILE RUSAK (isi kosong/NUL) — export ulang dari seller center",
 }
 
@@ -723,7 +784,7 @@ def parse_file(path, cache_dir=None):
         with open(cpath, "rb") as fh:
             return pickle.load(fh)
     kind = detect(path)
-    res = dict(kind=kind, orders=pd.DataFrame(), income=pd.DataFrame(), adj=pd.DataFrame(), unsettled=pd.DataFrame(),
+    res = dict(kind=kind, orders=pd.DataFrame(), income=pd.DataFrame(), adj=pd.DataFrame(), unsettled=pd.DataFrame(), traffic=pd.DataFrame(),
                meta=dict(file=os.path.basename(path), mtime=st.st_mtime, seller=""))
     if kind == "shopee_orders":
         res["orders"] = parse_shopee_orders(path)
@@ -735,7 +796,14 @@ def parse_file(path, cache_dir=None):
         res["income"], res["adj"], res["meta"]["summary"] = parse_tiktok_income(path)
     elif kind == "tiktok_unsettled":
         res["unsettled"] = parse_tiktok_unsettled(path)
-    for k in ("orders", "income", "adj", "unsettled"):
+    elif kind == "shopee_traffic":
+        res["traffic"] = parse_shopee_traffic(path)
+        if len(res["traffic"]):
+            res["meta"]["summary"] = dict(traffic_rows=int(len(res["traffic"])),
+                                          traffic_from=str(res["traffic"]["period_from"].min())[:10],
+                                          traffic_to=str(res["traffic"]["period_to"].max())[:10],
+                                          pengunjung=float(res["traffic"]["pengunjung"].sum()))
+    for k in ("orders", "income", "adj", "unsettled", "traffic"):
         if len(res[k]):
             res[k]["file"] = res["meta"]["file"]
             res[k]["file_mtime"] = st.st_mtime

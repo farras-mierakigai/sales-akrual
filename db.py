@@ -179,6 +179,14 @@ ADJ_COLS = [
     ("platform", String(16)), ("type", Text), ("id", Text), ("related", Text), ("settled", DateTime), ("amount", Float),
     ("file", Text), ("file_mtime", Float),
 ]
+TRAFFIC_COLS = [   # Performa Produk Shopee per produk per periode file (biasanya 1 bulan)
+    ("platform", String(16)), ("kode_produk", Text), ("product", Text), ("status", Text),
+    ("period_from", DateTime), ("period_to", DateTime),
+    ("dilihat", Float), ("diklik", Float), ("pengunjung", Float), ("halaman", Float), ("tanpa_beli", Float), ("klik_cari", Float),
+    ("suka", Float), ("keranjang_pengunjung", Float), ("keranjang_produk", Float), ("pesanan_dibuat", Float), ("pesanan_siap", Float),
+    ("unit_dibuat", Float), ("unit_siap", Float), ("pembeli_dibuat", Float), ("pembeli_siap", Float),
+    ("penjualan_dibuat", Float), ("penjualan_siap", Float), ("line_key", Text), ("file", Text), ("file_mtime", Float),
+]
 UNSETTLED_COLS = [
     ("platform", String(16)), ("order_id", String(64)), ("est_neto", Float), ("est_when", Text), ("reason", Text),
     ("created", DateTime), ("sku", Text), ("product", Text), ("line_key", Text), ("file", Text), ("file_mtime", Float),
@@ -194,15 +202,19 @@ def _line_table(name, cols):
         columns.append(Column(c, t))
     return Table(name, meta, *columns,
                  Index(f"ix_{name}_toko", "toko_id"), Index(f"ix_{name}_upload", "upload_id"),
-                 Index(f"ix_{name}_order", "toko_id", "order_id") if any(c == "order_id" for c, _ in cols) else Index(f"ix_{name}_id", "toko_id", "id"))
+                 Index(f"ix_{name}_order", "toko_id", "order_id") if any(c == "order_id" for c, _ in cols)
+                 else Index(f"ix_{name}_id", "toko_id", "id") if any(c == "id" for c, _ in cols)
+                 else Index(f"ix_{name}_key", "toko_id", "line_key"))
 
 
 order_line = _line_table("order_line", ORDER_COLS)
 income_line = _line_table("income_line", INCOME_COLS)
 adjustment_line = _line_table("adjustment_line", ADJ_COLS)
 unsettled_line = _line_table("unsettled_line", UNSETTLED_COLS)
+traffic_line = _line_table("traffic_line", TRAFFIC_COLS)
 LINE_TABLES = {"orders": (order_line, ORDER_COLS), "income": (income_line, INCOME_COLS),
-               "adj": (adjustment_line, ADJ_COLS), "unsettled": (unsettled_line, UNSETTLED_COLS)}
+               "adj": (adjustment_line, ADJ_COLS), "unsettled": (unsettled_line, UNSETTLED_COLS),
+               "traffic": (traffic_line, TRAFFIC_COLS)}
 
 hpp_item = Table(
     "hpp_item", meta,
@@ -452,8 +464,8 @@ def delete_toko(name):
         tid = toko_id(cx, name)
         if tid is None:
             return False
-        for t in (order_line, income_line, adjustment_line, unsettled_line, upload, hpp_item, hpp_map, ads_channel, ads_month,
-                  akar_link, akar_month, akar_sku):
+        for t in (order_line, income_line, adjustment_line, unsettled_line, traffic_line, upload, hpp_item, hpp_map, ads_channel,
+                  ads_month, akar_link, akar_month, akar_sku):
             cx.execute(delete(t).where(t.c.toko_id == tid))
         cx.execute(delete(toko).where(toko.c.id == tid))
     return True
@@ -631,6 +643,18 @@ def _read_lines(cx, table, cols, tid):
         elif _is(t, Float):
             df[c] = pd.to_numeric(df[c], errors="coerce").astype(float)
     return df
+
+
+def load_traffic(name):
+    """Baris Performa Produk Shopee toko ini (file terbaru menang untuk produk × periode yang sama)."""
+    with engine().connect() as cx:
+        tid = toko_id(cx, name)
+        if tid is None:
+            raise KeyError(name)
+        T = _read_lines(cx, traffic_line, TRAFFIC_COLS, tid)
+    if len(T):
+        T = T.sort_values("file_mtime").drop_duplicates("line_key", keep="last").reset_index(drop=True)
+    return T
 
 
 def load_frames(name):
