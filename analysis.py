@@ -1584,3 +1584,220 @@ def pricing(O, I, ads=None, platform="all", m_from=None, m_to=None):
     totals = dict(rows=len(rows), qty=float(O["qty"].sum()), bruto=tot_bruto, settled_bruto=float(O["sb"].sum()),
                   hpp_cover_pct=round(100.0 * float(O["hq"].sum()) / float(O["qty"].sum()), 1) if float(O["qty"].sum()) else 0.0)
     return dict(rows=rows, channels=ch_stats, ads_pool=ads_pool, months=months, totals=totals)
+
+
+# ---------------------------------------------------------------- performa produk (klasifikasi ABC)
+# aturan Farras 2026-12-18 (Vault: mg-sales-akrual-klasifikasi-produk)
+PERF_A, PERF_B = 80.0, 95.0          # batas kumulatif % omzet kelas A dan A+B
+PERF_DROP = -30.0                    # tren omzet di bawah ini = peringatan turun
+PERF_RATE_X = 2.0                    # % batal / % retur > 2× rata-rata brand = peringatan
+PERF_MIN_ORDERS = 5                  # peringatan batal/retur hanya untuk item dengan order masuk sebanyak ini
+PERF_LABELS = ("Bintang", "Penyumbang omzet", "Potensial", "Evaluasi", "Mati", "Belum dipetakan")
+
+
+def perf_periods(O, d_from=None, d_to=None):
+    """Periode sekarang (bawaan: 3 bulan terakhir sampai tanggal order terakhir) dan periode sebelumnya tepat sebelumnya:
+    jumlah bulan sama bila periode berupa bulan penuh, selain itu jumlah hari sama. Mengembalikan 4 Timestamp (tanggal, inklusif)."""
+    last = pd.Timestamp(O["created"].max()).normalize() if len(O) and O["created"].notna().any() else pd.Timestamp.today().normalize()
+    hi = pd.Timestamp(d_to).normalize() if d_to else last
+    lo = pd.Timestamp(d_from).normalize() if d_from else (hi + pd.Timedelta(days=1) - pd.DateOffset(months=3))
+    if lo > hi:
+        lo, hi = hi, lo
+    p_hi = lo - pd.Timedelta(days=1)
+    if lo.day == 1 and (hi + pd.Timedelta(days=1)).day == 1:
+        # bulan penuh → pembanding = jumlah bulan yang sama tepat sebelumnya
+        n = (hi.year - lo.year) * 12 + hi.month - lo.month + 1
+        p_lo = lo - pd.DateOffset(months=n)
+    else:
+        p_lo = p_hi - pd.Timedelta(days=(hi - lo).days)
+    return lo, hi, p_lo, p_hi
+
+
+def _perf_agg(O, lo, hi):
+    """Agregat per item (item HPP; listing yang belum dipetakan = per judul listing) di rentang tanggal [lo, hi]."""
+    x = O[(O["created"] >= lo) & (O["created"] < hi + pd.Timedelta(days=1))]
+    if not len(x):
+        return pd.DataFrame(columns=["key", "masuk", "batal", "retur", "order", "qty", "bruto", "hpp", "qty_hpp"]).set_index("key")
+    sold = x[(~x["is_batal"]) & (~x["is_retur"])]
+    g = x.groupby("key")
+    df = pd.DataFrame({
+        "masuk": g["order_id"].nunique(),
+        "batal": x[x["is_batal"]].groupby("key")["order_id"].nunique(),
+        "retur": x[x["is_retur"]].groupby("key")["order_id"].nunique(),
+        "order": sold.groupby("key")["order_id"].nunique(),
+        "qty": sold.groupby("key")["qty"].sum(),
+        "bruto": sold.groupby("key")["bruto"].sum(),
+        "hpp": (sold["qty"] * sold["hpp_unit"]).groupby(sold["key"]).sum(),
+        "qty_hpp": sold["qty"].where(sold["hpp_unit"] > 0, 0.0).groupby(sold["key"]).sum(),
+    }).fillna(0)
+    return df
+
+
+def product_performance(O, I=None, platform="all", d_from=None, d_to=None):
+    """Klasifikasi performa produk per item HPP: kelas ABC dari omzet kumulatif (A = 80% omzet teratas, B = 15% berikutnya,
+    C = sisanya), label kuadran (laku = A/B, margin tinggi = GPM ≥ median GPM item terpetakan), Mati = periode ini tidak
+    terjual padahal periode sebelumnya terjual, dan tanda peringatan (omzet turun > 30%, % batal/retur > 2× rata-rata brand).
+    O TIDAK difilter tanggal: periode sebelumnya diambil dari data yang sama."""
+    O = _cols(O, ["platform", "channel", "order_id", "created", "is_unpaid", "is_batal", "is_retur", "product", "qty", "bruto",
+                  "hpp_item", "hpp_unit"])
+    lo, hi, p_lo, p_hi = perf_periods(O, d_from, d_to)
+    period = dict(d_from=lo.strftime("%Y-%m-%d"), d_to=hi.strftime("%Y-%m-%d"),
+                  prev_from=p_lo.strftime("%Y-%m-%d"), prev_to=p_hi.strftime("%Y-%m-%d"), days=(hi - lo).days + 1)
+    empty = dict(period=period, rows=[], totals=None, labels=list(PERF_LABELS))
+    O = _channel_filter(O, platform)
+    if not len(O):
+        return empty
+    O = O[~O["is_unpaid"]].copy()
+    for c in ("hpp_item", "product"):
+        O[c] = O[c].fillna("").astype(str) if c in O else ""
+    O["hpp_unit"] = O["hpp_unit"].fillna(0.0) if "hpp_unit" in O else 0.0
+    O["mapped"] = O["hpp_item"].str.strip() != ""
+    O["key"] = O["hpp_item"].where(O["mapped"], "listing:" + O["product"])
+
+    cur = _perf_agg(O, lo, hi)
+    prev = _perf_agg(O, p_lo, p_hi)
+    keys = cur.index[cur["bruto"] > 0].union(prev.index[prev["bruto"] > 0])
+    if not len(keys):
+        return empty
+    df = cur.reindex(keys).fillna(0)
+    df["prev_bruto"] = prev["bruto"].reindex(keys).fillna(0)
+    df["prev_qty"] = prev["qty"].reindex(keys).fillna(0)
+
+    # per channel (periode sekarang, terjual)
+    xc = O[(O["created"] >= lo) & (O["created"] < hi + pd.Timedelta(days=1)) & (~O["is_batal"]) & (~O["is_retur"])]
+    by_ch = xc.groupby(["key", "channel"])["bruto"].sum()
+    listings = xc.groupby("key")["product"].nunique()
+
+    tot_bruto = float(df["bruto"].sum())
+    tot_masuk = float(df["masuk"].sum())
+    brand_batal = 100.0 * float(df["batal"].sum()) / tot_masuk if tot_masuk else 0.0
+    nb = float((df["masuk"] - df["batal"]).sum())
+    brand_retur = 100.0 * float(df["retur"].sum()) / nb if nb else 0.0
+
+    mapped_keys = {k for k in keys if not str(k).startswith("listing:")}
+    df["gp"] = df["bruto"] - df["hpp"]
+    df["gpm"] = (100.0 * df["gp"] / df["bruto"].replace(0, np.nan))
+    # HPP hanya dianggap lengkap bila semua qty terjual punya HPP; median GPM dari item terpetakan yang terjual
+    gm = df.loc[[k for k in df.index if k in mapped_keys and df.at[k, "bruto"] > 0], "gpm"].dropna()
+    median_gpm = float(gm.median()) if len(gm) else None
+
+    # kelas ABC dari kumulatif omzet periode sekarang (kumulatif SEBELUM item → item teratas selalu A)
+    sold = df[df["bruto"] > 0].sort_values("bruto", ascending=False)
+    cls = {}
+    run = 0.0
+    for k, b in sold["bruto"].items():
+        share_before = 100.0 * run / tot_bruto if tot_bruto else 100.0
+        cls[k] = "A" if share_before < PERF_A else ("B" if share_before < PERF_B else "C")
+        run += float(b)
+
+    rows = []
+    for k, r in df.iterrows():
+        mapped = k in mapped_keys
+        bruto, pb = float(r["bruto"]), float(r["prev_bruto"])
+        trend = round(100.0 * (bruto - pb) / pb, 1) if pb > 0 else None
+        masuk = float(r["masuk"])
+        batal_pct = round(100.0 * float(r["batal"]) / masuk, 1) if masuk else 0.0
+        nbk = masuk - float(r["batal"])
+        retur_pct = round(100.0 * float(r["retur"]) / nbk, 1) if nbk else 0.0
+        gpm = None if pd.isna(r["gpm"]) or not mapped else round(float(r["gpm"]), 1)
+        c = cls.get(k)
+        if bruto <= 0:
+            label = "Mati"
+        elif not mapped:
+            label = "Belum dipetakan"
+        else:
+            high = median_gpm is not None and gpm is not None and gpm >= median_gpm
+            laku = c in ("A", "B")
+            label = ("Bintang" if high else "Penyumbang omzet") if laku else ("Potensial" if high else "Evaluasi")
+        flags = []
+        if trend is not None and trend < PERF_DROP:
+            flags.append("omzet turun %s%%" % fmt_id(abs(trend)))
+        if masuk >= PERF_MIN_ORDERS and brand_batal > 0 and batal_pct > PERF_RATE_X * brand_batal:
+            flags.append("batal tinggi")
+        if nbk >= PERF_MIN_ORDERS and brand_retur > 0 and retur_pct > PERF_RATE_X * brand_retur:
+            flags.append("retur tinggi")
+        rows.append(dict(
+            item=str(k)[len("listing:"):] if not mapped else str(k), mapped=mapped, cls=c, label=label, flags=flags,
+            bruto=bruto, share_pct=round(100.0 * bruto / tot_bruto, 2) if tot_bruto else 0.0,
+            qty=float(r["qty"]), order=float(r["order"]), avg=round(bruto / float(r["qty"])) if r["qty"] else 0,
+            hpp=float(r["hpp"]) if mapped else None, gross_profit=float(r["gp"]) if mapped else None, gpm_pct=gpm,
+            hpp_cover_pct=round(100.0 * float(r["qty_hpp"]) / float(r["qty"]), 1) if r["qty"] else None,
+            order_masuk=masuk, batal_pct=batal_pct, retur_pct=retur_pct,
+            prev_bruto=pb, prev_qty=float(r["prev_qty"]), trend_pct=trend,
+            listings=int(listings.get(k, 0)),
+            channels={ch: float(v) for ch, v in by_ch[k].items()} if k in by_ch.index.get_level_values(0) else {},
+        ))
+    order = {"A": 0, "B": 1, "C": 2, None: 3}
+    rows.sort(key=lambda x: (order[x["cls"]], -x["bruto"], -x["prev_bruto"]))
+
+    counts = {l: dict(n=0, bruto=0.0, gross_profit=0.0) for l in PERF_LABELS}
+    for x in rows:
+        c = counts[x["label"]]
+        c["n"] += 1; c["bruto"] += x["bruto"]; c["gross_profit"] += x["gross_profit"] or 0.0
+    for c in counts.values():
+        c["share_pct"] = round(100.0 * c["bruto"] / tot_bruto, 1) if tot_bruto else 0.0
+    abc = {k: dict(n=sum(1 for x in rows if x["cls"] == k), bruto=sum(x["bruto"] for x in rows if x["cls"] == k)) for k in "ABC"}
+    tot_prev = float(df["prev_bruto"].sum())
+    mb = sum(x["bruto"] for x in rows if x["mapped"])
+    mgp = sum(x["gross_profit"] or 0.0 for x in rows if x["mapped"])
+    totals = dict(items=sum(1 for x in rows if x["bruto"] > 0), bruto=tot_bruto, prev_bruto=tot_prev,
+                  trend_pct=round(100.0 * (tot_bruto - tot_prev) / tot_prev, 1) if tot_prev else None,
+                  gpm_pct=round(100.0 * mgp / mb, 1) if mb else None, median_gpm=round(median_gpm, 1) if median_gpm is not None else None,
+                  batal_pct=round(brand_batal, 1), retur_pct=round(brand_retur, 1),
+                  unmapped_bruto=tot_bruto - mb, unmapped_pct=round(100.0 * (tot_bruto - mb) / tot_bruto, 1) if tot_bruto else 0.0,
+                  flagged=sum(1 for x in rows if x["flags"]))
+    rules = dict(a=PERF_A, b=PERF_B, drop=PERF_DROP, rate_x=PERF_RATE_X, min_orders=PERF_MIN_ORDERS)
+    return dict(period=period, rows=rows, totals=totals, labels=list(PERF_LABELS), counts=counts, abc=abc, rules=rules)
+
+
+def fmt_id(x):
+    """Angka gaya Indonesia untuk teks (koma desimal, titik ribuan)."""
+    s = f"{x:,.1f}" if x != int(x) else f"{int(x):,}"
+    return s.replace(",", "§").replace(".", ",").replace("§", ".")
+
+
+def export_performance_xlsx(toko, O, platform="all", d_from=None, d_to=None):
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill
+    P = product_performance(O, None, platform, d_from, d_to)
+    pr = P["period"]
+    wb = openpyxl.Workbook()
+    ws = wb.active; ws.title = "Performa produk"
+    plat_label = {"all": "Gabungan", "shopee": "Shopee", "tiktok": "TikTok Shop", "tokopedia": "Tokopedia", "tiktok_all": "TikTok + Tokopedia"}.get(platform, platform)
+    ws["A1"] = f"PERFORMA PRODUK (KLASIFIKASI ABC) — {toko.upper()}"; ws["A1"].font = Font(bold=True, size=13)
+    ws["A2"] = (f"Platform: {plat_label} · Periode: {pr['d_from']} s.d. {pr['d_to']} · pembanding: {pr['prev_from']} s.d. {pr['prev_to']} · "
+                f"A = 80% omzet teratas, B = 15% berikutnya, C = sisanya · margin tinggi = GPM ≥ median brand ({fmt_id((P['totals'] or {}).get('median_gpm') or 0)}%)")
+    ws.append([])
+    hdr = ["Item HPP / listing", "Kelas", "Label", "Peringatan", "Omzet", "% omzet", "Qty", "Order", "Rata-rata/pcs", "HPP", "Laba kotor", "GPM %",
+           "Order masuk", "% batal", "% retur", "Omzet periode sebelumnya", "Tren omzet %", "Jumlah listing"]
+    ws.append(hdr)
+    for c in ws[4]:
+        c.font = Font(bold=True); c.fill = PatternFill("solid", fgColor="EFE9FF")
+    for x in P["rows"]:
+        ws.append([x["item"] + ("" if x["mapped"] else " (belum dipetakan)"), x["cls"] or "–", x["label"], ", ".join(x["flags"]),
+                   x["bruto"], x["share_pct"] / 100.0, x["qty"], x["order"], x["avg"], x["hpp"], x["gross_profit"],
+                   (x["gpm_pct"] / 100.0) if x["gpm_pct"] is not None else None, x["order_masuk"], x["batal_pct"] / 100.0, x["retur_pct"] / 100.0,
+                   x["prev_bruto"], (x["trend_pct"] / 100.0) if x["trend_pct"] is not None else None, x["listings"]])
+    n = ws.max_row
+    ws.column_dimensions["A"].width = 55; ws.column_dimensions["C"].width = 18; ws.column_dimensions["D"].width = 30
+    for col, w in zip("BEFGHIJKLMNOPQR", [7, 15, 9, 9, 9, 13, 14, 14, 9, 12, 9, 9, 18, 12, 10]):
+        ws.column_dimensions[col].width = w
+    for r in range(5, n + 1):
+        for col in "EGHIJKMP":
+            ws[f"{col}{r}"].number_format = "#,##0"
+        for col in "FLNOQ":
+            ws[f"{col}{r}"].number_format = "0.0%"
+    ws.freeze_panes = "B5"; ws.auto_filter.ref = f"A4:R{n}"
+    s = wb.create_sheet("Ringkasan label")
+    s.append(["Label", "Jumlah item", "Omzet", "% omzet", "Laba kotor"])
+    for c in s[1]:
+        c.font = Font(bold=True); c.fill = PatternFill("solid", fgColor="EFE9FF")
+    for l in P["labels"]:
+        c = P.get("counts", {}).get(l, dict(n=0, bruto=0, share_pct=0, gross_profit=0))
+        s.append([l, c["n"], c["bruto"], c["share_pct"] / 100.0, c["gross_profit"]])
+    for r in range(2, s.max_row + 1):
+        s[f"C{r}"].number_format = "#,##0"; s[f"E{r}"].number_format = "#,##0"; s[f"D{r}"].number_format = "0.0%"
+    s.column_dimensions["A"].width = 20
+    for col in "BCDE":
+        s.column_dimensions[col].width = 15
+    return wb

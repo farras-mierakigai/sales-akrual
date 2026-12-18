@@ -155,6 +155,7 @@ tr.tk-row{cursor:pointer}tr.tk-row:hover td{background:var(--bg2)}
     <button class="on" data-tab="ringkas">Ringkasan</button>
     <button data-tab="bulan">Per bulan (laporan)</button>
     <button data-tab="produk">Produk</button>
+    <button data-tab="performa">Performa produk</button>
     <button data-tab="repeat">Pelanggan berulang</button>
     <button data-tab="geo">Wilayah pembeli</button>
     <button data-tab="harga">Strategi harga</button>
@@ -281,6 +282,17 @@ tr.tk-row{cursor:pointer}tr.tk-row:hover td{background:var(--bg2)}
       <div class="card"><div class="row" style="justify-content:space-between"><div><h2>Kecamatan teratas</h2><div class="desc">100 kecamatan dengan order terbanyak; daftar lengkap ada di Excel. Kecamatan dibaca dari alamat pengiriman <b>Shopee</b>; export TikTok/Tokopedia menyamarkan kecamatan (<code>*****</code>), jadi <b>% di sini dihitung dari order yang punya kecamatan saja</b> (lihat catatan di atas). Klik nama kota di tabel kota untuk menyaring kecamatannya.</div></div><input type="text" id="geoDistSearch" placeholder="🔍 cari kecamatan / kota…" style="min-width:220px"></div><div class="tblwrap" style="max-height:60vh"><table id="tblGeoDist"></table></div></div>
       <div class="card"><h2>Produk favorit per provinsi</h2><div class="desc">5 produk dengan order terbanyak di tiap provinsi (10 provinsi teratas). % = porsi dari order provinsi itu. Nama produk dikelompokkan dari judul listing (prefix brand dibuang) seperti di tab Pelanggan berulang.</div><div class="tblwrap" style="max-height:50vh"><table id="tblGeoProd"></table></div></div>
       <div class="card"><h2>Produk × provinsi: di mana produk lebih laku?</h2><div class="desc">Tiap sel = % order produk itu yang dikirim ke provinsi tersebut. Baris pertama = sebaran semua order (pembanding). Angka dalam kurung = indeks terhadap pembanding (120 = porsi provinsi itu 20% lebih besar dari biasanya; ungu pekat = jauh di atas, oranye = di bawah).</div><div class="tblwrap" style="max-height:60vh"><table id="tblGeoMatrix"></table></div></div>
+    </div>
+  </div>
+
+  <!-- PERFORMA PRODUK (klasifikasi ABC) -->
+  <div class="panel" id="p-performa">
+    <div id="pfEmpty" class="empty">Pilih toko lalu klik <b>Hitung</b>.</div>
+    <div id="pfBody" style="display:none">
+      <div class="note" id="pfNote"></div>
+      <div class="tiles" id="pfTiles"></div>
+      <div class="card"><h2>Ringkasan per label</h2><div class="desc"><b>Kelas</b> dari omzet periode ini: <b>A</b> = produk penyumbang 80% omzet teratas, <b>B</b> = 15% berikutnya, <b>C</b> = sisanya. <b>Margin tinggi</b> = GPM ≥ median GPM produk brand ini. ⭐ <b>Bintang</b> = laku (A/B) &amp; margin tinggi · 💰 <b>Penyumbang omzet</b> = laku, margin tipis · 🌱 <b>Potensial</b> = belum laku (C), margin tinggi · ⚠️ <b>Evaluasi</b> = kurang laku &amp; margin tipis · 💀 <b>Mati</b> = periode ini tidak terjual, periode sebelumnya terjual. Listing yang belum dipetakan ke HPP tidak diberi label margin.</div><div class="tblwrap"><table id="tblPfLabel"></table></div></div>
+      <div class="card"><div class="row" style="justify-content:space-between"><div><h2>Per item HPP</h2><div class="desc">Listing Shopee/TikTok/Tokopedia untuk item HPP yang sama digabung. Basis omzet = order terjual (non-batal, non-retur, sudah bayar). <b>% batal</b> = order batal ÷ order masuk; <b>% retur</b> = order dana dikembalikan penuh ÷ order tidak batal. <b>Tren</b> = omzet periode ini vs periode sebelumnya dengan panjang sama (bulan penuh → jumlah bulan sama). Peringatan: omzet turun &gt; 30%, atau % batal/retur &gt; 2× rata-rata brand (item dengan ≥ 5 order masuk).</div></div><div class="row"><select id="pfLabel"><option value="">Semua label</option></select><input type="text" id="pfSearch" placeholder="🔍 cari item…" style="min-width:200px"><button id="btnPfX">⬇ Excel</button></div></div><div class="tblwrap" style="max-height:70vh"><table id="tblPf"></table></div></div>
     </div>
   </div>
 
@@ -567,6 +579,7 @@ document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{
   if(b.dataset.tab==='repeat' && !REP) loadRepeat();
   if(b.dataset.tab==='geo' && !GEO) loadGeo();
   if(b.dataset.tab==='harga' && !HRG) loadHarga();
+  if(b.dataset.tab==='performa' && !PF) loadPerforma();
   if(b.dataset.tab==='tiket' && !TK.cur) loadTiket();
   try{localStorage.setItem('sa_tab',b.dataset.tab)}catch(e){}
 });
@@ -712,7 +725,7 @@ async function loadSummary(){
   const q=qs({platform:$('#platform').value});
   $('#loadinfo').textContent='menghitung…'; $('#btnLoad').disabled=true;
   // tab yang sedang terbuka diminta bersamaan dengan ringkasan (tidak menunggu ringkasan selesai)
-  REP=null; GEO=null; if(document.querySelector('#p-repeat').classList.contains('on')) loadRepeat(); if(document.querySelector('#p-geo').classList.contains('on')) loadGeo(); HRG=null; if(document.querySelector('#p-harga').classList.contains('on')) loadHarga();
+  REP=null; GEO=null; if(document.querySelector('#p-repeat').classList.contains('on')) loadRepeat(); if(document.querySelector('#p-geo').classList.contains('on')) loadGeo(); HRG=null; if(document.querySelector('#p-harga').classList.contains('on')) loadHarga(); PF=null; if(document.querySelector('#p-performa').classList.contains('on')) loadPerforma();
   try{ DATA=await api('/api/summary?'+q); render(); $('#loadinfo').textContent=DATA.rows.length+' bulan · '+DATA.files.length+' file'; }
   catch(e){ toast('gagal: '+e.message); $('#loadinfo').textContent=''; }
   finally{ $('#btnLoad').disabled=false; }
@@ -1105,6 +1118,59 @@ $('#geoMonthMode').onchange=()=>{ if(GEO&&GEO.totals) renderGeoMonth(); };
 $('#btnGeoX').onclick=()=>{ if(!$('#toko').value) return toast('pilih toko dulu'); location.href='/api/geo.xlsx?'+qs({platform:$('#platform').value}); };
 
 // ---------- strategi harga (rumus di browser supaya asumsi bisa diubah tanpa hitung ulang)
+// ---------- performa produk (klasifikasi ABC)
+let PF=null;
+const PF_ICON={'Bintang':'⭐','Penyumbang omzet':'💰','Potensial':'🌱','Evaluasi':'⚠️','Mati':'💀','Belum dipetakan':'❔'};
+const PF_PILL={'Bintang':'ok','Penyumbang omzet':'info','Potensial':'info','Evaluasi':'warn','Mati':'bad','Belum dipetakan':''};
+async function loadPerforma(){
+  const t=$('#toko').value; if(!t) return;
+  $('#pfEmpty').style.display='block'; $('#pfEmpty').textContent='menghitung performa produk…'; $('#pfBody').style.display='none';
+  try{ PF=await api('/api/performa?'+qs({platform:$('#platform').value})); renderPerforma(); }
+  catch(e){ $('#pfEmpty').textContent='gagal: '+e.message; }
+}
+const pfDate=d=>{ if(!d) return '–'; const [y,m,dd]=d.split('-'); return (+dd)+' '+monthLabel(y+'-'+m); };
+function renderPerforma(){
+  const P=PF, T=P.totals, pr=P.period;
+  if(!T){ $('#pfEmpty').style.display='block'; $('#pfEmpty').textContent='Tidak ada order terjual di periode ini maupun periode sebelumnya.'; $('#pfBody').style.display='none'; return; }
+  $('#pfEmpty').style.display='none'; $('#pfBody').style.display='block';
+  let note=`<b>Periode:</b> ${pfDate(pr.d_from)} – ${pfDate(pr.d_to)} (${fmt(pr.days)} hari${$('#dfrom').value||$('#dto').value?'':', bawaan 3 bulan terakhir'}) · <b>pembanding:</b> ${pfDate(pr.prev_from)} – ${pfDate(pr.prev_to)} · platform: <b>${$('#platform').options[$('#platform').selectedIndex].text}</b>`;
+  if(T.unmapped_pct>0) note+=` · <span class="pill warn">${pct(T.unmapped_pct)} omzet (${fmtJt(T.unmapped_bruto)}) dari listing yang belum dipetakan ke HPP</span>`;
+  $('#pfNote').innerHTML=note;
+  const C=P.counts||{}, c=l=>C[l]||{n:0,share_pct:0};
+  const tiles=[
+    ['Omzet periode ini', fmtRp(T.bruto), (T.trend_pct==null?'periode sebelumnya kosong':(T.trend_pct>=0?'▲ ':'▼ ')+pct(Math.abs(T.trend_pct))+' vs '+fmtJt(T.prev_bruto))],
+    ['Item terjual', fmt(T.items), 'A '+fmt(P.abc.A.n)+' · B '+fmt(P.abc.B.n)+' · C '+fmt(P.abc.C.n)],
+    ['GPM brand', pct(T.gpm_pct), 'median per item '+pct(T.median_gpm)+' (batas margin tinggi)'],
+    ['⭐ Bintang', fmt(c('Bintang').n)+' item', pct(c('Bintang').share_pct)+' omzet'],
+    ['⚠️ Evaluasi + 💀 Mati', fmt(c('Evaluasi').n+c('Mati').n)+' item', pct(c('Evaluasi').share_pct)+' omzet'],
+    ['Perlu perhatian', fmt(T.flagged)+' item', 'batal rata-rata '+pct(T.batal_pct)+' · retur '+pct(T.retur_pct)],
+  ];
+  $('#pfTiles').innerHTML=tiles.map(t=>`<div class="tile"><div class="k">${t[0]}</div><div class="v">${t[1]}</div><div class="s">${t[2]}</div></div>`).join('');
+  $('#tblPfLabel').innerHTML='<tr><th class="l">Label</th><th>Item</th><th>Omzet</th><th>% omzet</th><th>Laba kotor</th></tr>'
+    +P.labels.map(l=>{const x=C[l]||{}; return `<tr><td class="l">${PF_ICON[l]} ${l}</td><td>${fmt(x.n)}</td><td>${fmt(x.bruto)}</td><td>${pct(x.share_pct)}</td><td>${l==='Belum dipetakan'?'–':fmt(x.gross_profit)}</td></tr>`}).join('');
+  const sel=$('#pfLabel'), cur=sel.value;
+  sel.innerHTML='<option value="">Semua label</option><option value="!">Hanya yang ada peringatan</option>'+P.labels.filter(l=>(C[l]||{}).n).map(l=>`<option value="${l}">${PF_ICON[l]} ${l} (${C[l].n})</option>`).join('');
+  sel.value=[...sel.options].some(o=>o.value===cur)?cur:'';
+  renderPfTable();
+}
+function renderPfTable(){
+  if(!PF) return;
+  const L=$('#pfLabel').value, q=$('#pfSearch').value.trim().toLowerCase();
+  const rows=PF.rows.filter(r=>(!L||(L==='!'?r.flags.length:r.label===L))&&(!q||r.item.toLowerCase().includes(q)));
+  const esc=s=>String(s).replace(/[&<>"]/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
+  const tr=t=>t==null?'<span class="small">baru</span>':`<span style="color:${t<0?'var(--bad)':'var(--good)'}">${t>=0?'▲':'▼'} ${pct(Math.abs(t))}</span>`;
+  $('#tblPf').innerHTML='<tr><th class="l">Item HPP / listing</th><th>Kelas</th><th class="l">Label</th><th>Omzet</th><th>% omzet</th><th>Qty</th><th>Rata-rata/ pcs</th><th>Laba kotor</th><th>GPM</th><th>% batal</th><th>% retur</th><th>Omzet sebelumnya</th><th>Tren</th><th class="l">Peringatan</th></tr>'
+    +rows.map(r=>`<tr><td class="l" style="min-width:220px">${esc(r.item)}${r.mapped?'':' <span class="pill">belum dipetakan</span>'}${r.listings>1?` <span class="small">· ${r.listings} listing</span>`:''}${r.mapped&&r.hpp_cover_pct!=null&&r.hpp_cover_pct<100?` <span class="small">· HPP ${pct(r.hpp_cover_pct)} qty</span>`:''}</td>`
+      +`<td><b>${r.cls||'–'}</b></td><td class="l"><span class="pill ${PF_PILL[r.label]}" style="white-space:nowrap">${PF_ICON[r.label]} ${r.label}</span></td>`
+      +`<td>${fmt(r.bruto)}</td><td>${pct(r.share_pct)}</td><td>${fmt(r.qty)}</td><td>${fmt(r.avg)}</td><td>${r.gross_profit==null?'–':fmt(r.gross_profit)}</td><td>${pct(r.gpm_pct)}</td>`
+      +`<td>${pct(r.batal_pct)}</td><td>${pct(r.retur_pct)}</td><td>${fmt(r.prev_bruto)}</td><td>${tr(r.trend_pct)}</td>`
+      +`<td class="l">${r.flags.map(f=>`<span class="pill bad">${f}</span>`).join(' ')}</td></tr>`).join('')
+    +(rows.length?'':'<tr><td class="l" colspan="14">Tidak ada item untuk filter ini.</td></tr>');
+}
+$('#pfLabel').onchange=renderPfTable;
+$('#pfSearch').oninput=renderPfTable;
+$('#btnPfX').onclick=()=>{ if(!$('#toko').value) return toast('pilih toko'); window.location='/api/performa.xlsx?'+qs({platform:$('#platform').value}); };
+
 let HRG=null, HRG_SEL=null, HRG_CH=null, HRG_CFG={channels:[]}, HRG_ITEMS=[], HRG_DIRTY=false;
 async function loadHarga(){
   const t=$('#toko').value; if(!t) return;

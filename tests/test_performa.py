@@ -1,0 +1,91 @@
+"""Tes performa produk: analysis.product_performance (kelas ABC, label kuadran, Mati, peringatan) + ekspor Excel.
+
+Jalankan dari root repo:  python3 tests/test_performa.py   (atau pytest). Tanpa database.
+"""
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+import pandas as pd        # noqa: E402
+import analysis            # noqa: E402
+
+_n = [0]
+
+
+def _o(day, item, bruto, hpp_unit, qty=1, batal=False, retur=False, product=None, ch="Shopee"):
+    _n[0] += 1
+    return dict(platform=ch, channel=ch, order_id=f"o{_n[0]}", created=pd.Timestamp(day), is_unpaid=False, is_batal=batal,
+                is_retur=retur, product=product or f"Brand - {item or 'Listing X'}", qty=qty, bruto=float(bruto),
+                hpp_item=item, hpp_unit=float(hpp_unit))
+
+
+def _frame():
+    rows = []
+    # periode sekarang (pakai d_from/d_to 2026-04-01..2026-06-30), pembanding 2026-01-01..2026-03-31
+    rows += [_o("2026-05-01", "BESAR", 600000, 200000)]                 # GPM 66,7% · omzet 60%
+    rows += [_o("2026-05-02", "SEDANG", 250000, 200000)]                # GPM 20%   · kumulatif sebelum = 60% → A
+    rows += [_o("2026-05-03", "KECIL", 100000, 20000)]                  # GPM 80%   · sebelum = 85% → B
+    rows += [_o("2026-05-04", "MINI", 50000, 45000)]                    # GPM 10%   · sebelum = 95% → C
+    rows += [_o("2026-05-05", "", 0, 0, product="Brand - listing lepas")]  # omzet 0 tidak dihitung
+    rows += [_o("2026-03-01", "LAMA", 300000, 100000)]                  # cuma terjual periode lalu → Mati
+    rows += [_o("2026-02-01", "BESAR", 2000000, 200000)]                # BESAR turun dari 2 jt → 600 rb
+    rows += [_o("2026-06-01", "SEDANG", 0, 0, batal=True) for _ in range(6)]  # SEDANG batal tinggi
+    rows += [_o("2026-07-15", "BESAR", 999999, 1)]                      # di luar periode
+    rows += [_o("2026-05-10", "KECIL", 0, 0) for _ in range(30)]           # order normal → rata-rata batal brand 15%
+    return pd.DataFrame(rows)
+
+
+def test_classes_and_labels():
+    P = analysis.product_performance(_frame(), None, "all", "2026-04-01", "2026-06-30")
+    assert P["period"]["prev_from"] == "2026-01-01" and P["period"]["prev_to"] == "2026-03-31", P["period"]
+    R = {r["item"]: r for r in P["rows"]}
+    assert R["BESAR"]["cls"] == "A" and R["SEDANG"]["cls"] == "A" and R["KECIL"]["cls"] == "B" and R["MINI"]["cls"] == "C", R
+    # median GPM dari 4 item terjual = (20 + 66,7) / 2 = 43,3
+    assert abs(P["totals"]["median_gpm"] - 43.3) < 0.1, P["totals"]
+    assert R["BESAR"]["label"] == "Bintang"
+    assert R["SEDANG"]["label"] == "Penyumbang omzet"
+    assert R["KECIL"]["label"] == "Bintang"  # B = laku
+    assert R["MINI"]["label"] == "Evaluasi"
+    assert R["LAMA"]["label"] == "Mati" and R["LAMA"]["cls"] is None and R["LAMA"]["prev_bruto"] == 300000
+    assert R["BESAR"]["trend_pct"] == -70.0 and any("turun" in f for f in R["BESAR"]["flags"]), R["BESAR"]
+    assert "batal tinggi" in R["SEDANG"]["flags"], R["SEDANG"]
+    assert R["BESAR"]["bruto"] == 600000  # order Juli tidak ikut
+    assert P["totals"]["bruto"] == 1000000
+
+
+def test_unmapped_and_potensial():
+    rows = [_o("2026-05-01", "UTAMA", 900000, 600000),   # GPM 33%
+            _o("2026-05-02", "NICHE", 40000, 4000),       # GPM 90%, C
+            _o("2026-05-03", "", 60000, 0, product="Brand - Listing tanpa HPP")]
+    P = analysis.product_performance(pd.DataFrame(rows), None, "all", "2026-04-01", "2026-06-30")
+    R = {r["item"]: r for r in P["rows"]}
+    assert R["Brand - Listing tanpa HPP"]["label"] == "Belum dipetakan" and not R["Brand - Listing tanpa HPP"]["mapped"]
+    assert R["Brand - Listing tanpa HPP"]["gpm_pct"] is None
+    assert R["NICHE"]["cls"] == "C" and R["NICHE"]["label"] == "Potensial", R["NICHE"]
+    assert P["totals"]["unmapped_pct"] == 6.0
+
+
+def test_default_period_and_channels():
+    rows = [_o("2026-06-30", "X", 100000, 10000), _o("2026-06-01", "X", 50000, 5000, ch="TikTok")]
+    P = analysis.product_performance(pd.DataFrame(rows))
+    assert P["period"]["d_to"] == "2026-06-30" and P["period"]["d_from"] == "2026-04-01", P["period"]
+    R = P["rows"][0]
+    assert R["channels"] == {"Shopee": 100000.0, "TikTok": 50000.0}
+    P2 = analysis.product_performance(pd.DataFrame(rows), None, "shopee")
+    assert P2["rows"][0]["bruto"] == 100000
+
+
+def test_empty_and_excel():
+    assert analysis.product_performance(pd.DataFrame())["rows"] == []
+    wb = analysis.export_performance_xlsx("tes", _frame(), "all", "2026-04-01", "2026-06-30")
+    ws = wb["Performa produk"]
+    assert ws["A5"].value == "BESAR" and ws["B5"].value == "A"
+    assert wb["Ringkasan label"].max_row == 7
+
+
+if __name__ == "__main__":
+    for k, f in list(globals().items()):
+        if k.startswith("test_") and callable(f):
+            f(); print("ok", k)

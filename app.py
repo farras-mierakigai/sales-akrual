@@ -1093,6 +1093,25 @@ def api_pricing(toko: str, platform: str = "all", m_from: Optional[str] = None, 
     return cached("pricing", toko, dict(platform=platform, m_from=m_from, m_to=m_to, d_from=d_from, d_to=d_to), compute)
 
 
+@app.get("/api/performa")
+def api_performa(toko: str, platform: str = "all", d_from: Optional[str] = None, d_to: Optional[str] = None):
+    # data TIDAK difilter tanggal di sini: periode pembanding diambil dari sebelum d_from
+    def compute():
+        O, I, A, files, raw = get_data(toko)
+        return analysis.product_performance(O, I, platform, d_from, d_to)
+    return cached("performa", toko, dict(platform=platform, d_from=d_from, d_to=d_to), compute)
+
+
+@app.get("/api/performa.xlsx")
+def api_performa_xlsx(toko: str, platform: str = "all", d_from: Optional[str] = None, d_to: Optional[str] = None):
+    O, I, A, files, raw = get_data(toko)
+    wb = analysis.export_performance_xlsx(toko, O, platform, d_from, d_to)
+    buf = io.BytesIO(); wb.save(buf); buf.seek(0)
+    name = f"Performa produk {toko} {platform} {d_from or ''}-{d_to or ''}.xlsx".replace("  ", " ")
+    return StreamingResponse(buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
 PRICING_KINDS = ("consignment", "event")
 
 
