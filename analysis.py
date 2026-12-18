@@ -2330,9 +2330,13 @@ def store_performance(O, I, T, ads=None, toko=None, platform="shopee", month=Non
         labs = sorted(set(cur_ads) | set(b_ads or {}), key=lambda l: (ADS_ORDER.index(l) if l in ADS_ORDER else 99, l))
         res = []
         for lab in labs:
-            c, b = cur_ads.get(lab) or {}, (b_ads or {}).get(lab) or {}
+            c, b = dict(cur_ads.get(lab) or {}), dict((b_ads or {}).get(lab) or {})
+            for x in (c, b):          # omzet 0 dengan biaya > 0 & pesanan 0 = penjualan tidak dilacak jaringan itu (Meta reguler), bukan nol
+                if x.get("spend") and not x.get("revenue") and not x.get("orders") and x.get("revenue") is not None:
+                    x["revenue"] = x["orders"] = None
+                    x["untracked"] = True
             res.append(dict(kanal=lab, src=c.get("src"), spend=c.get("spend"), b_spend=b.get("spend"), chg=_chg(c.get("spend"), b.get("spend")),
-                            pct_penjualan=_ratio(c.get("spend"), penjualan),
+                            pct_penjualan=_ratio(c.get("spend"), penjualan), untracked=bool(c.get("untracked")),
                             impressions=c.get("impressions"), clicks=c.get("clicks"), ctr=_ratio(c.get("clicks"), c.get("impressions")),
                             cpc=_ratio(c.get("spend"), c.get("clicks")), orders=c.get("orders"), revenue=c.get("revenue"),
                             roas=_ratio(c.get("revenue"), c.get("spend")), b_roas=_ratio(b.get("revenue"), b.get("spend_rev")),
