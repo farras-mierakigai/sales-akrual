@@ -293,6 +293,7 @@ tr.tk-row{cursor:pointer}tr.tk-row:hover td{background:var(--bg2)}
     <div id="tpEmpty" class="empty">Pilih toko lalu klik <b>Hitung</b>.</div>
     <div id="tpBody" style="display:none">
       <div class="note" id="tpNote"></div>
+      <div class="card" id="tpSumCard" style="border-left:5px solid var(--accent,#6D4AFF)"><h2>Kesimpulan &amp; yang harus dilakukan</h2><div id="tpSum"></div></div>
       <div class="card"><h2>Penjualan = Pengunjung × Konversi × Nilai per pesanan</h2><div class="desc"><b>Pengunjung</b> = pengunjung halaman produk (file Performa Produk Shopee, dijumlah semua produk). <b>Konversi (CR)</b> = pesanan terjual ÷ pengunjung. <b>Nilai per pesanan (AOV)</b> = penjualan ÷ pesanan. Penjualan & pesanan dari data pesanan app (tidak batal, tidak retur, sudah bayar). Pembanding = <b>rata-rata 3 bulan sebelumnya</b>.</div><div class="tiles" id="tpEq"></div><div id="tpDecomp"></div></div>
       <div class="card"><h2>Yang perlu diperbaiki</h2><div class="desc">Diurutkan dari dampak rupiah terbesar. Ditandai bila berubah ≥ 10% dari rata-rata 3 bulan (AOV ≥ 5%; batal naik ≥ 2 poin).</div><div id="tpRecs"></div></div>
       <div class="grid3" id="tpDrivers"></div>
@@ -1175,19 +1176,19 @@ function renderTokoPerf(){
   $('#tpEmpty').style.display='none'; $('#tpBody').style.display='block';
   const C=P.cur, B=P.bench||{}, E=P.effects||{}, HT=C.pengunjung!=null;
   const noTr=HT?'':($('#tpPlat').value==='tiktok'
-      ? ' · <span class="pill warn">pengunjung TikTok belum ada: kunci Akar toko ini belum diberi akses Analitik (Akses Modul); dibedah jadi Pesanan × AOV</span>'
+      ? ' · <span class="pill warn">pengunjung TikTok bulan ini belum ada dari Akar (isi kunci iklan di Data &amp; file › Sambungan Akar, lalu Tarik dari Akar); pengunjung &amp; konversi digabung</span>'
       : ((P.skipped_months||[]).includes(P.month)
-        ? ` · <span class="pill warn">file traffic ${monthLabel(P.month)} belum dipakai: periodenya melewati data pesanan (sampai ${pfDate(P.last_order)}); dibedah jadi Pesanan × AOV</span>`
-        : ' · <span class="pill warn">file traffic Shopee bulan ini belum diunggah (Performa Produk › Ekspor, '+monthLabel(P.month)+' s/d kemarin); dibedah jadi Pesanan × AOV</span>'));
+        ? ` · <span class="pill warn">file traffic ${monthLabel(P.month)} belum dipakai: periodenya melewati data pesanan (sampai ${pfDate(P.last_order)}); pengunjung &amp; konversi digabung</span>`
+        : ' · <span class="pill warn">file traffic Shopee bulan ini belum diunggah (Performa Produk › Ekspor, '+monthLabel(P.month)+' s/d kemarin); pengunjung &amp; konversi digabung</span>'));
   $('#tpNote').innerHTML=`<b>${monthLabel(P.month)}</b>${P.full?'':` <span class="pill info">MTD 1–${P.days} ${monthLabel(P.month)}</span>`} · pembanding: ${(P.bench_months||[]).length?'rata-rata '+P.bench_months.map(monthLabel).join(', ')+(P.full?'':` <b>disetarakan ${P.days} hari</b>`):'<span class="pill warn">belum ada bulan sebelumnya</span>'}`+(P.projection?` · proyeksi sebulan penuh: <b>${fmtJt(P.projection.penjualan)}</b>`:'')+noTr+((P.skipped_months||[]).filter(m=>m!==P.month).length?` · <span class="pill info">file traffic ${P.skipped_months.filter(m=>m!==P.month).map(monthLabel).join(', ')} belum dipakai: data pesanan baru sampai ${pfDate(P.last_order)}</span>`:'');
   const eq=[['Penjualan',fmtRp(C.penjualan),B.penjualan,C.penjualan,'rata-rata '+fmtJt(B.penjualan||0)]].concat(HT?[
     ['Pengunjung',fmt(C.pengunjung),B.pengunjung,C.pengunjung,'rata-rata '+fmt(B.pengunjung)],
     ['Konversi (CR)',tpPct(C.cr,2),B.cr,C.cr,'rata-rata '+tpPct(B.cr,2)]]:[
-    ['Pesanan',fmt(C.pesanan),B.pesanan,C.pesanan,'rata-rata '+fmt(B.pesanan)]]).concat([
+    ['Pengunjung × Konversi',fmt(C.pesanan)+' pesanan',B.pesanan,C.pesanan,'rata-rata '+fmt(B.pesanan)+' · dipisah setelah data pengunjung ada']]).concat([
     ['Nilai per pesanan (AOV)',fmtRp(C.aov),B.aov,C.aov,'rata-rata '+fmtRp(B.aov)]]);
   $('#tpEq').innerHTML=eq.map((t,i)=>`<div class="tile"><div class="k">${i?(i===1?'= ':'× '):''}${t[0]}</div><div class="v">${t[1]}</div><div class="s">${tpChg(t[3],t[2])} · ${t[4]}</div></div>`).join('');
   if(P.delta!=null){
-    const parts=HT?[['Pengunjung',E.traffic],['Konversi',E.cr],['AOV',E.aov]]:[['Pesanan',E.pesanan],['AOV',E.aov]];
+    const parts=HT?[['Pengunjung',E.traffic],['Konversi',E.cr],['AOV',E.aov]]:[['Pengunjung × Konversi',E.pesanan],['AOV',E.aov]];
     $('#tpDecomp').innerHTML=`<div style="margin-top:10px"><b>Selisih penjualan vs rata-rata 3 bulan${P.full?'':' (setara '+P.days+' hari)'}: <span style="color:${P.delta<0?'var(--bad)':'var(--good)'}">${P.delta<0?'−':'+'}${fmtRp(Math.abs(P.delta))}</span></b>, berasal dari:</div>`
       +'<table style="margin-top:6px;max-width:560px"><tr><th class="l">Variabel</th><th>Efek (Rp)</th><th class="l">Arah</th></tr>'
       +parts.map(([n,v])=>`<tr><td class="l">${n}</td><td style="color:${v<0?'var(--bad)':'var(--good)'}">${v==null?'–':(v<0?'−':'+')+fmt(Math.abs(v))}</td><td class="l" style="min-width:180px"><div style="height:8px;border-radius:4px;background:${v<0?'#F3C6C2':'#C9E7D5'};width:${Math.min(100,Math.round(100*Math.abs(v||0)/Math.max(...parts.map(p=>Math.abs(p[1]||0)),1)))}%"></div></td></tr>`).join('')+'</table>';
@@ -1201,10 +1202,19 @@ function renderTokoPerf(){
     :'<div class="small">Tidak ada variabel yang berubah ≥ 10% dari rata-rata 3 bulan.</div>';
   const drv=(title,rows)=>`<div class="card"><h2>${title}</h2><table><tr><th class="l">Pendorong</th><th>Bulan ini</th><th>Rata-rata 3 bln</th><th>Δ</th></tr>`+rows.map(r=>`<tr><td class="l">${r[0]}</td><td>${r[1](C[r[2]])}</td><td>${r[1](B[r[2]])}</td><td>${tpChg(C[r[2]],B[r[2]],r[3])}</td></tr>`).join('')+'</table></div>';
   const f0=x=>fmt(x), fp=x=>tpPct(x,2), fr=x=>x==null?'–':fmtRp(x), fu=x=>x==null?'–':(+x).toLocaleString('id-ID',{maximumFractionDigits:2});
-  $('#tpDrivers').innerHTML=(HT?drv('Pengunjung',[['Produk dilihat (impresi)',f0,'dilihat'],['Persentase klik (CTR)',fp,'ctr'],['Produk diklik',f0,'diklik'],['Pengunjung halaman produk',f0,'pengunjung'],['% klik dari pencarian',fp,'pct_cari'],['Biaya iklan',fr,'iklan',1],['Biaya iklan per pengunjung',fr,'iklan_per_pengunjung',1]]):drv('Pesanan',[['Pesanan terjual',f0,'pesanan'],['Biaya iklan',fr,'iklan',1],['Biaya iklan per pesanan',fr,'iklan_per_pesanan',1]]))
+  $('#tpDrivers').innerHTML=(HT?drv('Pengunjung',[['Produk dilihat (impresi)',f0,'dilihat'],['Persentase klik (CTR)',fp,'ctr'],['Produk diklik',f0,'diklik'],['Pengunjung halaman produk',f0,'pengunjung'],['% klik dari pencarian',fp,'pct_cari'],['Biaya iklan',fr,'iklan',1],['Biaya iklan per pengunjung',fr,'iklan_per_pengunjung',1]]):drv('Pengunjung × Konversi',[['Pesanan terjual (= pengunjung × konversi)',f0,'pesanan'],['Biaya iklan',fr,'iklan',1],['Biaya iklan per pesanan',fr,'iklan_per_pesanan',1]]))
     +drv('Konversi',(HT?[['% pengunjung masuk keranjang',fp,'atc'],['% keranjang jadi pembeli (Shopee)',fp,'checkout']]:[]).concat([['% pesanan batal',fp,'batal',1],['% pesanan retur',fp,'retur',1]]).concat(HT?[['Konversi (pesanan ÷ pengunjung)',fp,'cr']]:[]))
     +drv('Nilai per pesanan (AOV)',[['Harga rata-rata per unit',fr,'harga_unit'],['Unit per pesanan',fu,'unit_pesanan'],['% unit terjual di harga promo',fp,'promo',1],['AOV',fr,'aov']]);
   renderTpAds();
+  const S=P.summary;
+  $('#tpSumCard').style.display=S?'':'none';
+  if(S){ const VN={traffic:'Pengunjung',cr:'Konversi',aov:'AOV',iklan:'Iklan',data:'Data'};
+    $('#tpSum').innerHTML=`<div style="font-size:15px;margin-bottom:6px"><b style="color:${S.direction==='turun'?'var(--bad)':'var(--good)'}">${S.headline}</b></div>`
+      +S.cause.map(c=>`<div style="margin:2px 0">${c}</div>`).join('')
+      +(S.actions.length?'<div style="margin-top:10px"><b>Yang harus dilakukan (urut dampak):</b></div><ol style="margin:4px 0 0 20px">'+S.actions.map(a=>`<li style="margin:4px 0"><span class="pill ${a.var==='data'?'info':'bad'}">${VN[a.var]||a.var}</span> ${a.text}${a.rp!=null?` <span class="small">· efek −${fmtRp(Math.abs(a.rp))}</span>`:''}</li>`).join('')+'</ol>'
+        :'<div style="margin-top:8px" class="small">Tidak ada variabel yang memburuk ≥ 10%: pertahankan yang berjalan.</div>')
+      +(S.good.length?'<div class="small" style="margin-top:8px">Yang sudah bagus: '+S.good.join(' · ')+'</div>':'');
+  }
   const T=P.trend||[];
   const tr=(n,k,f)=>`<tr><td class="l">${n}</td>`+T.map(t=>`<td${t.month===P.month?' style="background:#EFE9FF"':''}>${f(t[k])}</td>`).join('')+'</tr>';
   $('#tblTpTrend').innerHTML='<tr><th class="l"></th>'+T.map(t=>`<th>${monthLabel(t.month)}${t.full?'':'*'}${t.full?'':`<div class="small">1–${t.days}</div>`}</th>`).join('')+'</tr>'
@@ -1232,13 +1242,13 @@ function renderTpProd(){
   const q=$('#tpSearch').value.trim().toLowerCase();
   const rows=TP.products.filter(p=>!q||p.item.toLowerCase().includes(q));
   const ef=v=>v==null?'–':`<span style="color:${v<0?'var(--bad)':'var(--good)'}">${v<0?'−':'+'}${fmt(Math.abs(v))}</span>`;
-  const main=p=>{ const e=[['Pengunjung',p.e_traffic],['Konversi',p.e_cr],['Pesanan',p.e_pesanan],['AOV',p.e_aov]].filter(x=>x[1]!=null&&x[1]<0).sort((a,b)=>a[1]-b[1]); return e.length?`<span class="pill bad">${e[0][0]}</span>`:''; };
+  const main=p=>{ const e=[['Pengunjung',p.e_traffic],['Konversi',p.e_cr],['Pengunjung × Konversi',p.e_pesanan],['AOV',p.e_aov]].filter(x=>x[1]!=null&&x[1]<0).sort((a,b)=>a[1]-b[1]); return e.length?`<span class="pill bad">${e[0][0]}</span>`:''; };
   const HT=TP.cur.pengunjung!=null;
   const cols=[['Produk',p=>p.item,'l'],['Penjualan',p=>fmt(p.penjualan)],['Δ vs 3 bln',p=>tpChg(p.penjualan,p.b_penjualan)]]
     .concat(HT?[['Pengunjung',p=>fmt(p.pengunjung)],['Δ',p=>tpChg(p.pengunjung,p.b_pengunjung)],['CTR',p=>tpPct(p.ctr,2)],['% keranjang',p=>tpPct(p.atc,1)],['Konversi',p=>tpPct(p.cr,2)],['Δ',p=>tpChg(p.cr,p.b_cr)]]
-              :[['Pesanan',p=>fmt(p.pesanan)],['Δ',p=>tpChg(p.pesanan,p.b_pesanan)],['Unit',p=>fmt(p.unit)]])
+              :[['Pesanan (pengunjung × konversi)',p=>fmt(p.pesanan)],['Δ',p=>tpChg(p.pesanan,p.b_pesanan)],['Unit',p=>fmt(p.unit)]])
     .concat([['AOV',p=>fmt(p.aov)],['Δ',p=>tpChg(p.aov,p.b_aov)]])
-    .concat(HT?[['Efek pengunjung',p=>ef(p.e_traffic)],['Efek konversi',p=>ef(p.e_cr)]]:[['Efek pesanan',p=>ef(p.e_pesanan)]])
+    .concat(HT?[['Efek pengunjung',p=>ef(p.e_traffic)],['Efek konversi',p=>ef(p.e_cr)]]:[['Efek pengunjung × konversi',p=>ef(p.e_pesanan)]])
     .concat([['Efek AOV',p=>ef(p.e_aov)],['Penyeret utama',p=>main(p),'l']]);
   $('#tblTpProd').innerHTML='<tr>'+cols.map(c=>`<th${c[2]?' class="l"':''}>${c[0]}</th>`).join('')+'</tr>'
     +rows.map(p=>'<tr>'+cols.map((c,i)=>`<td${c[2]?' class="l"':''}${i===0?' style="min-width:200px"':''}>${c[1](p)}</td>`).join('')+'</tr>').join('');

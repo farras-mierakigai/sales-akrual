@@ -2427,6 +2427,7 @@ def store_performance(O, I, T, ads=None, toko=None, platform="shopee", month=Non
     recs = (store_recommendations(cur, bench, eff, prods) + ads_recommendations(cur, bench, ads_rows)) if bench else []
     recs.sort(key=lambda r: (r["level"] != "bad", -abs(r["rp"] or 0)))
     r0 = rows[month]
+    summary = store_summary(platform, month, r0, cur, bench, eff, recs, ads_rows, prods, has_tr)
     out.update(months=months, month=month, full=r0["full"], days=r0["days"], dim=r0["dim"], end=r0["end"], has_traffic_month=has_tr,
                bench_months=bm, cur=cur, bench=bench,
                effects=dict(traffic=eff["pengunjung"], cr=eff["cr"], aov=eff["aov"], pesanan=eff["pesanan"]),
@@ -2436,9 +2437,94 @@ def store_performance(O, I, T, ads=None, toko=None, platform="shopee", month=Non
                ads=dict(rows=ads_rows, total=cur["iklan"], b_total=bench.get("iklan") if bench else None,
                         src=sorted({d["src"] for d in r0["ads"].values()}),
                         trend=[dict(month=t["month"], **t["ads"]) for t in trend]),
-               trend=trend, products=prods, recommendations=recs,
+               trend=trend, products=prods, recommendations=recs, summary=summary,
                rules=dict(bench_months=STORE_BENCH_MONTHS, flag=STORE_FLAG, flag_aov=STORE_FLAG_AOV))
     return out
+
+
+def store_summary(platform, month, r0, cur, bench, eff, recs, ads_rows, prods, has_tr):
+    """Kesimpulan satu layar: apa yang terjadi, penyebab terbesar (variabel Pengunjung / Konversi / AOV), dan daftar
+    tindakan urut dampak. Tanpa data pengunjung, Pengunjung × Konversi digabung (= pesanan)."""
+    if not bench or not bench.get("penjualan"):
+        return None
+    plat = {"shopee": "Shopee", "tiktok": "TikTok"}.get(platform, platform)
+    per = monthLabel_id(month) + ("" if r0["full"] else f" (1–{r0['days']}, MTD)")
+    d = cur["penjualan"] - bench["penjualan"]
+    pct = 100 * d / bench["penjualan"]
+    arah = "naik" if d >= 0 else "turun"
+    head = (f"Penjualan {plat} {per} {arah} {fmt_id(round(abs(pct), 1))}% ({'+' if d >= 0 else '−'}Rp{fmt_id(round(abs(d)))}) "
+            f"dibanding rata-rata 3 bulan{'' if r0['full'] else ' (disetarakan ' + str(r0['days']) + ' hari)'}.")
+    if not r0["full"]:
+        head += f" Kalau lajunya sama, sebulan penuh ≈ Rp{fmt_id(round(cur['penjualan'] / r0['days'] * r0['dim']))}."
+    parts = ([("Pengunjung", "traffic", eff.get("pengunjung")), ("Konversi", "cr", eff.get("cr"))] if has_tr
+             else [("Pengunjung × Konversi", "traffic", eff.get("pesanan"))]) + [("AOV", "aov", eff.get("aov"))]
+    parts = [p for p in parts if p[2] is not None]
+    cause, actions = [], []
+    if parts:
+        worst = min(parts, key=lambda p: p[2]) if d < 0 else max(parts, key=lambda p: p[2])
+        sisa = [f"{n} {'+' if v >= 0 else '−'}Rp{fmt_id(round(abs(v)))}" for n, k, v in parts if n != worst[0]]
+        cause.append(f"Penyebab terbesar: {worst[0]} ({'+' if worst[2] >= 0 else '−'}Rp{fmt_id(round(abs(worst[2])))}). "
+                     f"Lainnya: {', '.join(sisa)}." if sisa else f"Penyebab: {worst[0]}.")
+        # kaitan dengan iklan: kanal yang biayanya turun saat volume turun
+        for r in recs:
+            if r["var"] == "iklan" and r["level"] == "bad" and "bersamaan" in r["title"]:
+                cause.append(r["title"] + ".")
+                break
+    if not has_tr:
+        cause.append("Pengunjung dan konversi belum bisa dipisah karena data pengunjung bulan ini belum ada.")
+    bad = [r for r in recs if r["level"] == "bad"]
+    ads_cut = [r for r in bad if r["var"] == "iklan" and "bersamaan" in r["title"]]
+    if ads_cut:     # iklan yang dipotong menjelaskan pengunjung turun: tindakan iklan dulu, saran pengunjung umum dilewati
+        bad = ads_cut + [r for r in bad if r not in ads_cut and not (r["var"] == "traffic" and not r["products"] and "Impresi dan CTR" in r["why"])]
+    ads_by = {r["kanal"]: r for r in ads_rows}
+    for r in bad:
+        if r["var"] == "iklan" and "bersamaan" in r["title"]:
+            k = next((x for x in ads_by if x in r["title"]), None)
+            a = ads_by.get(k) or {}
+            per_hari = (a.get("b_spend") or 0) / max(1, r0["days"])
+            roas = f" (ROAS sekarang {fmt_id(round(a['roas'], 2))} vs {fmt_id(round(a['b_roas'], 2))})" if a.get("roas") and a.get("b_roas") else ""
+            actions.append(dict(var="iklan", text=f"Kembalikan anggaran {k} ke ±Rp{fmt_id(round(per_hari, -3))}/hari seperti rata-rata 3 bulan, selama ROAS di atas target{roas}.",
+                                rp=None))
+        elif r["var"] == "iklan":
+            actions.append(dict(var="iklan", text=r["title"] + ": " + (r["todo"][0] if r["todo"] else ""), rp=None))
+        else:
+            prod = ", ".join(p["item"] for p in r["products"][:3])
+            actions.append(dict(var=r["var"], text=r["title"] + ". " + ("; ".join(r["todo"][:2]) + "." if r["todo"] else "")
+                                + (f" Mulai dari: {prod}." if prod else ""), rp=r["rp"]))
+    # variabel yang menyumbang ≥ 25% penurunan tapi belum punya tindakan (di bawah ambang tanda)
+    covered = {a["var"] for a in actions}
+    if d < 0 and eff.get("aov") is not None and eff["aov"] < 0 and -eff["aov"] >= 0.25 * -d and "aov" not in covered:
+        drag = sorted([p for p in prods if (p.get("e_aov") or 0) < 0], key=lambda p: p["e_aov"])[:3]
+        bits = []
+        for k, n in (("harga_unit", "harga per unit"), ("unit_pesanan", "unit per pesanan")):
+            c = _chg(cur.get(k), bench.get(k))
+            if c is not None:
+                bits.append(f"{n} {'+' if c >= 0 else '−'}{fmt_id(abs(c))}%")
+        if cur.get("promo") is not None and bench.get("promo") is not None:
+            bits.append(f"unit di harga promo {fmt_id(round(100 * cur['promo'], 1))}% vs {fmt_id(round(100 * bench['promo'], 1))}%")
+        actions.append(dict(var="aov", rp=eff["aov"],
+                            text=f"AOV turun {fmt_id(abs(_chg(cur['aov'], bench['aov']) or 0))}% ({', '.join(bits)}). "
+                                 "Kurangi diskon/voucher yang tidak perlu dan dorong paket/bundling atau minimal belanja."
+                                 + (" Mulai dari: " + ", ".join(p["item"] for p in drag) + "." if drag else "")))
+    if not has_tr:
+        drag = sorted([p for p in prods if (p.get("e_pesanan") or 0) < 0], key=lambda p: p["e_pesanan"])[:3]
+        if drag:
+            actions.append(dict(var="traffic", rp=eff.get("pesanan"),
+                                text="Pesanan turun paling banyak di " + ", ".join(f"{p['item']} (−Rp{fmt_id(round(-p['e_pesanan']))})" for p in drag)
+                                + ": cek iklan, stok, dan harga produk-produk ini."))
+        if platform == "shopee":
+            actions.append(dict(var="data", rp=None, text=f"Upload file Performa Produk Shopee {monthLabel_id(month)} (1 s/d kemarin) di tab Data & file, "
+                                                          "supaya ketahuan turunnya karena pengunjung atau konversi."))
+    actions.sort(key=lambda a: (a["var"] == "data", a["var"] != "iklan" or not ads_cut, -abs(a["rp"] or 0)))
+    good = [r["title"] for r in recs if r["level"] == "good"]
+    return dict(headline=head, cause=cause, actions=actions[:6], good=good[:3], direction=arah)
+
+
+_BULAN_ID = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"]
+
+
+def monthLabel_id(m):
+    return f"{_BULAN_ID[int(m[5:7]) - 1]} {m[:4]}"
 
 
 def ads_recommendations(cur, bench, ads_rows):
@@ -2525,7 +2611,9 @@ def store_recommendations(cur, bench, eff, prods):
                  "Kirim pengingat keranjang lewat chat broadcast"], e_c, worst("e_cr"))
         if not (c_atc is not None and c_atc <= -STORE_FLAG) and not (c_co is not None and c_co <= -STORE_FLAG):
             add("cr", "bad", f"Konversi turun {fmt_id(round(-100 * c_cr, 1))}%",
-                "Tahap keranjang dan checkout toko tidak turun ≥ 10%; lihat batal/retur dan produk penyeret.", [], e_c, worst("e_cr"))
+                "Tahap keranjang dan checkout toko tidak turun ≥ 10% (atau datanya tidak ada); lihat batal/retur dan produk penyeret.",
+                ["Bandingkan harga produk penyeret dengan pesaing (tab Strategi harga)", "Cek stok varian/ukuran yang kosong",
+                 "Cek ulasan & rating terbaru produk penyeret"], e_c, worst("e_cr"))
     elif c_cr is not None and c_cr >= STORE_FLAG:
         add("cr", "good", f"Konversi naik {fmt_id(round(100 * c_cr, 1))}%", "Halaman produk & penawaran sedang efektif.", [], e_c)
     if cur.get("batal") is not None and bench.get("batal") is not None and cur["batal"] - bench["batal"] >= 0.02:

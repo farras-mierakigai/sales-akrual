@@ -134,6 +134,9 @@ def test_mtd_scaled_bench_and_ads():
     e = P["effects"]
     assert e["traffic"] is None and abs(e["pesanan"] + e["aov"] - P["delta"]) < 1e-3
     assert abs(P["projection"]["penjualan"] - 1500000 / 15 * 31) < 1e-3
+    S = P["summary"]          # kesimpulan tetap memakai kerangka Pengunjung × Konversi × AOV
+    assert S["headline"].startswith("Penjualan Shopee Des 2026 (1–15, MTD)") and "Pengunjung × Konversi" in S["cause"][0]
+    assert any(x["var"] == "data" for x in S["actions"]) and S["actions"][-1]["var"] == "data"
     pr = P["products"][0]      # per produk tanpa traffic: pengunjung kosong (bukan 0), efek pesanan + AOV = selisih
     assert pr["pengunjung"] is None and pr["b_pengunjung"] is None and pr["cr"] is None
     assert abs(pr["e_pesanan"] + pr["e_aov"] - pr["d_penjualan"]) < 1e-3
