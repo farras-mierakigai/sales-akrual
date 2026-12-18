@@ -114,8 +114,11 @@ def test_monthly():
     assert R["B"]["cells"]["2026-06"]["label"] == "Mati"
     assert R["B"]["cells"]["2026-05"]["label"] == "Penyumbang omzet", R["B"]["cells"]["2026-05"]
     assert M["rows"][0]["item"] == "A"  # urut omzet bulan terakhir
-    M6 = analysis.product_performance_monthly(df)
-    assert len(M6["months"]) == 6 and M6["months"][0]["month"] == "2026-01"
+    # bawaan: Januari tahun berjalan s.d. order terakhir (5 Jun 2026)
+    MJ = analysis.product_performance_monthly(df)
+    assert [m["month"] for m in MJ["months"]] == ["2026-01", "2026-02", "2026-03", "2026-04", "2026-05", "2026-06"], MJ["months"]
+    MJ2 = analysis.product_performance_monthly(pd.DataFrame([_o("2025-11-10", "A", 1, 0), _o("2026-02-10", "A", 1, 0)]))
+    assert [m["month"] for m in MJ2["months"]] == ["2026-01", "2026-02"]
 
 
 if __name__ == "__main__":

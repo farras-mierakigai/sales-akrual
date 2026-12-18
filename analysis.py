@@ -1757,15 +1757,16 @@ def product_performance(O, I=None, platform="all", d_from=None, d_to=None, prev=
     return dict(period=period, rows=rows, totals=totals, labels=list(PERF_LABELS), counts=counts, abc=abc, rules=rules)
 
 
-def product_performance_monthly(O, I=None, platform="all", d_from=None, d_to=None, months=6):
+def product_performance_monthly(O, I=None, platform="all", d_from=None, d_to=None):
     """Label per bulan: tiap bulan kalender diklasifikasi sendiri (aturan sama dengan product_performance) dibanding
     bulan sebelumnya. Bulan berjalan (data belum sampai akhir bulan) dibanding tanggal yang sama di bulan sebelumnya.
-    Bawaan: 6 bulan terakhir sampai tanggal order terakhir; d_from/d_to membatasi bulan yang ditampilkan."""
+    Bawaan (aturan Farras 2026-12-18): Januari tahun berjalan (tahun tanggal order terakhir) sampai tanggal order terakhir;
+    d_from/d_to membatasi bulan yang ditampilkan."""
     O = _cols(O, ["platform", "channel", "order_id", "created", "is_unpaid", "is_batal", "is_retur", "product", "qty", "bruto",
                   "hpp_item", "hpp_unit"])
     last = pd.Timestamp(O["created"].max()).normalize() if len(O) and O["created"].notna().any() else pd.Timestamp.today().normalize()
     hi = min(pd.Timestamp(d_to).normalize(), last) if d_to else last
-    first = pd.Timestamp(d_from).normalize().replace(day=1) if d_from else (hi.replace(day=1) - pd.DateOffset(months=months - 1))
+    first = pd.Timestamp(d_from).normalize().replace(day=1) if d_from else hi.replace(month=1, day=1)
     out_months, per = [], {}
     m = first
     while m <= hi:
