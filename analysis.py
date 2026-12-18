@@ -1636,7 +1636,7 @@ def _perf_agg(O, lo, hi):
     return df
 
 
-def product_performance(O, I=None, platform="all", d_from=None, d_to=None):
+def product_performance(O, I=None, platform="all", d_from=None, d_to=None, prev=None):
     """Klasifikasi performa produk per item HPP: kelas ABC dari omzet kumulatif (A = 80% omzet teratas, B = 15% berikutnya,
     C = sisanya), label kuadran (laku = A/B, margin tinggi = GPM ≥ median GPM item terpetakan), Mati = periode ini tidak
     terjual padahal periode sebelumnya terjual; item tanpa HPP diberi label cadangan laku (A/B) × tren (PERF_FALLBACK); tanda peringatan (omzet turun > 30%, % batal/retur > 2× rata-rata brand).
@@ -1644,6 +1644,8 @@ def product_performance(O, I=None, platform="all", d_from=None, d_to=None):
     O = _cols(O, ["platform", "channel", "order_id", "created", "is_unpaid", "is_batal", "is_retur", "product", "qty", "bruto",
                   "hpp_item", "hpp_unit"])
     lo, hi, p_lo, p_hi = perf_periods(O, d_from, d_to)
+    if prev:
+        p_lo, p_hi = pd.Timestamp(prev[0]).normalize(), pd.Timestamp(prev[1]).normalize()
     period = dict(d_from=lo.strftime("%Y-%m-%d"), d_to=hi.strftime("%Y-%m-%d"),
                   prev_from=p_lo.strftime("%Y-%m-%d"), prev_to=p_hi.strftime("%Y-%m-%d"), days=(hi - lo).days + 1)
     empty = dict(period=period, rows=[], totals=None, labels=list(PERF_LABELS))
@@ -1755,6 +1757,47 @@ def product_performance(O, I=None, platform="all", d_from=None, d_to=None):
     return dict(period=period, rows=rows, totals=totals, labels=list(PERF_LABELS), counts=counts, abc=abc, rules=rules)
 
 
+def product_performance_monthly(O, I=None, platform="all", d_from=None, d_to=None, months=6):
+    """Label per bulan: tiap bulan kalender diklasifikasi sendiri (aturan sama dengan product_performance) dibanding
+    bulan sebelumnya. Bulan berjalan (data belum sampai akhir bulan) dibanding tanggal yang sama di bulan sebelumnya.
+    Bawaan: 6 bulan terakhir sampai tanggal order terakhir; d_from/d_to membatasi bulan yang ditampilkan."""
+    O = _cols(O, ["platform", "channel", "order_id", "created", "is_unpaid", "is_batal", "is_retur", "product", "qty", "bruto",
+                  "hpp_item", "hpp_unit"])
+    last = pd.Timestamp(O["created"].max()).normalize() if len(O) and O["created"].notna().any() else pd.Timestamp.today().normalize()
+    hi = min(pd.Timestamp(d_to).normalize(), last) if d_to else last
+    first = pd.Timestamp(d_from).normalize().replace(day=1) if d_from else (hi.replace(day=1) - pd.DateOffset(months=months - 1))
+    out_months, per = [], {}
+    m = first
+    while m <= hi:
+        m_end = m + pd.offsets.MonthEnd(0)
+        end = min(m_end, hi)
+        partial = end < m_end
+        p_lo = m - pd.DateOffset(months=1)
+        p_hi = min(p_lo + pd.offsets.MonthEnd(0), p_lo + pd.Timedelta(days=(end - m).days))
+        P = product_performance(O, I, platform, m.strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d"), prev=(p_lo, p_hi))
+        key = m.strftime("%Y-%m")
+        out_months.append(dict(month=key, d_to=end.strftime("%Y-%m-%d"), partial=partial,
+                               prev_from=p_lo.strftime("%Y-%m-%d"), prev_to=p_hi.strftime("%Y-%m-%d"),
+                               bruto=(P["totals"] or {}).get("bruto", 0.0), trend_pct=(P["totals"] or {}).get("trend_pct"),
+                               median_gpm=(P["totals"] or {}).get("median_gpm"),
+                               counts={l: c["n"] for l, c in (P.get("counts") or {}).items()}))
+        per[key] = P["rows"]
+        m = m + pd.DateOffset(months=1)
+    items = {}
+    for key, rows in per.items():
+        for r in rows:
+            it = items.setdefault((r["item"], r["mapped"]), dict(item=r["item"], mapped=r["mapped"], cells={}, total=0.0))
+            it["cells"][key] = dict(cls=r["cls"], label=r["label"], bruto=r["bruto"], trend_pct=r["trend_pct"],
+                                    gpm_pct=r["gpm_pct"], qty=r["qty"], flags=r["flags"])
+            it["total"] += r["bruto"]
+    keys = [x["month"] for x in out_months]
+    lastk = keys[-1] if keys else None
+    rows = sorted(items.values(), key=lambda x: (-(x["cells"].get(lastk, {}).get("bruto") or 0), -x["total"]))
+    # item yang hanya muncul sebagai Mati di bulan pertama (terjual sebelum rentang) tidak menambah informasi
+    rows = [r for r in rows if r["total"] > 0 or any(c["label"] == "Mati" for k, c in r["cells"].items() if k != keys[0])]
+    return dict(months=out_months, rows=rows, labels=list(PERF_LABELS))
+
+
 def fmt_id(x):
     """Angka gaya Indonesia untuk teks (koma desimal, titik ribuan)."""
     s = f"{x:,.1f}" if x != int(x) else f"{int(x):,}"
@@ -1793,6 +1836,27 @@ def export_performance_xlsx(toko, O, platform="all", d_from=None, d_to=None):
         for col in "FLNOQ":
             ws[f"{col}{r}"].number_format = "0.0%"
     ws.freeze_panes = "B5"; ws.auto_filter.ref = f"A4:R{n}"
+    M = product_performance_monthly(O, None, platform, d_from, d_to)
+    if M["months"]:
+        wm = wb.create_sheet("Label per bulan")
+        mk = [x["month"] for x in M["months"]]
+        wm.append(["Item HPP / listing"] + [f"{k}{' (berjalan)' if x['partial'] else ''}" for k, x in zip(mk, M["months"])]
+                  + [f"Omzet {k}" for k in mk])
+        for c in wm[1]:
+            c.font = Font(bold=True); c.fill = PatternFill("solid", fgColor="EFE9FF")
+        for r in M["rows"]:
+            cells = [r["cells"].get(k) for k in mk]
+            wm.append([r["item"] + ("" if r["mapped"] else " (belum dipetakan)")]
+                      + [(f"{c['cls'] or '–'} · {c['label']}" if c else "") for c in cells]
+                      + [(c["bruto"] if c else None) for c in cells])
+        wm.column_dimensions["A"].width = 50
+        for i in range(len(mk)):
+            wm.column_dimensions[openpyxl.utils.get_column_letter(2 + i)].width = 22
+            col = openpyxl.utils.get_column_letter(2 + len(mk) + i)
+            wm.column_dimensions[col].width = 14
+            for rr in range(2, wm.max_row + 1):
+                wm[f"{col}{rr}"].number_format = "#,##0"
+        wm.freeze_panes = "B2"
     s = wb.create_sheet("Ringkasan label")
     s.append(["Label", "Jumlah item", "Omzet", "% omzet", "Laba kotor"])
     for c in s[1]:

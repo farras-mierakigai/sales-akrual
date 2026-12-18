@@ -1102,6 +1102,14 @@ def api_performa(toko: str, platform: str = "all", d_from: Optional[str] = None,
     return cached("performa", toko, dict(platform=platform, d_from=d_from, d_to=d_to), compute)
 
 
+@app.get("/api/performa/bulanan")
+def api_performa_bulanan(toko: str, platform: str = "all", d_from: Optional[str] = None, d_to: Optional[str] = None):
+    def compute():
+        O, I, A, files, raw = get_data(toko)
+        return analysis.product_performance_monthly(O, I, platform, d_from, d_to)
+    return cached("performa_bulanan", toko, dict(platform=platform, d_from=d_from, d_to=d_to), compute)
+
+
 @app.get("/api/performa.xlsx")
 def api_performa_xlsx(toko: str, platform: str = "all", d_from: Optional[str] = None, d_to: Optional[str] = None):
     O, I, A, files, raw = get_data(toko)

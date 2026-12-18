@@ -84,6 +84,7 @@ def test_empty_and_excel():
     ws = wb["Performa produk"]
     assert ws["A5"].value == "BESAR" and ws["B5"].value == "A"
     assert wb["Ringkasan label"].max_row == 10
+    assert wb["Label per bulan"]["A1"].value == "Item HPP / listing"
 
 
 def test_fallback_labels():
@@ -95,6 +96,26 @@ def test_fallback_labels():
     R = {r["item"]: r["label"] for r in P["rows"]}
     assert R == {"P naik": "Laku & naik", "P turun": "Laku tapi turun", "P kecil turun": "Kecil & turun", "P mati": "Mati"}, R
     assert P["counts"]["Laku & naik"]["n"] == 1
+
+
+def test_monthly():
+    rows = [_o("2026-03-10", "A", 100000, 10000), _o("2026-04-10", "A", 300000, 10000), _o("2026-05-10", "A", 100000, 10000),
+            _o("2026-04-11", "B", 50000, 45000), _o("2026-05-02", "B", 400000, 360000),
+            _o("2026-06-05", "A", 80000, 10000), _o("2026-05-03", "A", 999999, 1)]
+    df = pd.DataFrame(rows)
+    M = analysis.product_performance_monthly(df, None, "all", "2026-04-01", None)
+    assert [m["month"] for m in M["months"]] == ["2026-04", "2026-05", "2026-06"], M["months"]
+    jun = M["months"][-1]
+    # Juni berjalan (data s.d. 5 Jun) → pembanding 1–5 Mei
+    assert jun["partial"] and jun["prev_from"] == "2026-05-01" and jun["prev_to"] == "2026-05-05", jun
+    R = {r["item"]: r for r in M["rows"]}
+    assert R["A"]["cells"]["2026-04"]["trend_pct"] == 200.0
+    assert R["A"]["cells"]["2026-06"]["trend_pct"] == round(100 * (80000 - 999999) / 999999, 1)
+    assert R["B"]["cells"]["2026-06"]["label"] == "Mati"
+    assert R["B"]["cells"]["2026-05"]["label"] == "Penyumbang omzet", R["B"]["cells"]["2026-05"]
+    assert M["rows"][0]["item"] == "A"  # urut omzet bulan terakhir
+    M6 = analysis.product_performance_monthly(df)
+    assert len(M6["months"]) == 6 and M6["months"][0]["month"] == "2026-01"
 
 
 if __name__ == "__main__":
