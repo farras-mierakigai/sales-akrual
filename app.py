@@ -1114,7 +1114,8 @@ def api_performa_bulanan(toko: str, platform: str = "all", d_from: Optional[str]
 def api_toko_performa(toko: str, platform: str = "shopee", month: Optional[str] = None):
     def compute():
         O, I, A, files, raw = get_data(toko)
-        return analysis.store_performance(O, I, db.load_traffic(toko), adsmod.load(toko), toko, platform, month)
+        return analysis.store_performance(O, I, db.load_traffic(toko), adsmod.load(toko), toko, platform, month,
+                                          AD=db.akar_daily_load(toko, "iklan"), AT=db.akar_daily_load(toko, "toko"))
     return cached("toko_performa", toko, dict(platform=platform, month=month), compute)
 
 

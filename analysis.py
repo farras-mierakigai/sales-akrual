@@ -2108,160 +2108,357 @@ def _lmdi(s1, s0, parts1, parts0):
 
 
 def _ratio(a, b):
-    return float(a) / float(b) if b else None
+    return float(a) / float(b) if a is not None and b else None
 
 
 def _chg(v1, v0):
     return round(100.0 * (v1 - v0) / v0, 1) if v1 is not None and v0 not in (None, 0) else None
 
 
-def store_performance(O, I, T, ads=None, toko=None, platform="shopee", month=None):
-    """Performa toko Shopee per bulan: Penjualan (app, terjual) = Pengunjung (file Performa Produk) × CR (pesanan ÷
-    pengunjung) × AOV (penjualan ÷ pesanan), pembanding rata-rata 3 bulan sebelumnya yang punya data traffic,
-    dekomposisi efek Rp tiap variabel, rincian pendorong tiap variabel, per produk, dan rekomendasi."""
+ADS_PLATFORM = {"Meta Ads": "shopee", "Meta CPAS": "shopee", "Shopee Ads": "shopee", "TikTok Ads": "tiktok"}
+ADS_ORDER = ["Shopee Ads", "Meta CPAS", "Meta Ads", "TikTok Ads"]
+
+
+def ads_label(name, channel=None):
+    """Nama kanal iklan seragam: Akar (akun iklan + jaringan) dan tab Iklan (nama kolom) → Meta Ads / Meta CPAS / Shopee Ads / TikTok Ads."""
+    n, ch = (name or "").lower(), (channel or "").lower()
+    if "cpas" in n:
+        return "Meta CPAS"
+    if ch in ("facebook", "meta") or "meta" in n or "facebook" in n:
+        return "Meta Ads"
+    if ch == "tiktok" or "tiktok" in n:
+        return "TikTok Ads"
+    if ch == "shopee" or "shopee" in n:
+        return "Shopee Ads"
+    return (name or channel or "Lainnya").replace("Iklan ", "")
+
+
+ADS_SUM = ("spend", "impressions", "clicks", "orders", "revenue")
+
+
+def store_ads_month(Oall, ads, AD, platform, m, end):
+    """Iklan satu platform satu bulan (sampai `end`) per kanal. Sumber: Akar harian bila ada untuk bulan itu
+    (biaya, tayangan, klik, pesanan & omzet iklan), selain itu tab Iklan (biaya saja; kanal 'all' dibagi menurut
+    penjualan). Meta Reguler & CPAS dihitung untuk Shopee (sama dengan Rasio Shopee di laporan Akar)."""
+    out = {}
+    if AD is not None and len(AD):
+        a = AD[(AD["tanggal"] >= m + "-01") & (AD["tanggal"] <= end.strftime("%Y-%m-%d"))]
+        if len(a):
+            for _, r in a.iterrows():
+                lab = ads_label(r.get("akun"), r.get("channel"))
+                if ADS_PLATFORM.get(lab, "all") != platform:
+                    continue
+                d = out.setdefault(lab, dict(src="Akar", **{k: 0.0 for k in ADS_SUM}))
+                for k in ADS_SUM:
+                    v = r.get(k)
+                    if v is not None and not (isinstance(v, float) and np.isnan(v)):
+                        d[k] += float(v)
+            return out
+    if not ads or not (ads.get("months") or {}).get(m):
+        return out
+    row, attr = ads["months"][m], ads.get("attribution") or {}
+    b = Oall[Oall["month"] == m].groupby("channel")["bruto"].sum()
+    bs, btt, btp = float(b.get(SHOPEE, 0)), float(b.get(TIKTOK, 0)), float(b.get(TOKOPEDIA, 0))
+    tot = bs + btt + btp
+    for c in ads.get("channels", []):
+        v = float(row.get(c, 0) or 0)
+        if not v:
+            continue
+        a = attr.get(c, "all")
+        if platform == "shopee":
+            f = 1.0 if a == "shopee" else (bs / tot if a == "all" and tot else 0.0)
+        else:
+            tt = btt + btp
+            f = (btt / tt if tt else 0.0) if a == "tiktok" else (btt / tot if a == "all" and tot else 0.0)
+        if f:
+            lab = ads_label(c)
+            d = out.setdefault(lab, dict(src="tab Iklan", spend=0.0, impressions=None, clicks=None, orders=None, revenue=None))
+            d["spend"] += v * f
+    return out
+
+
+def store_performance(O, I, T, ads=None, toko=None, platform="shopee", month=None, AD=None, AT=None, today=None):
+    """Performa toko per bulan (bulan berjalan = MTD): Penjualan (app, terjual) = Pengunjung × CR (pesanan ÷ pengunjung)
+    × AOV (penjualan ÷ pesanan). Pengunjung Shopee dari file Performa Produk, TikTok dari Akar (Analitik Toko harian,
+    `AT`); bulan tanpa data pengunjung dibedah jadi Pesanan × AOV. Pembanding = rata-rata 3 bulan sebelumnya, untuk
+    MTD disetarakan ke jumlah hari yang sama. Plus rincian iklan per kanal (Akar harian `AD` atau tab Iklan)."""
     O = _cols(O, ["platform", "channel", "order_id", "created", "is_unpaid", "is_batal", "is_retur", "product", "qty", "bruto",
                   "hpp_item", "hpp_unit", "buyer_key"])
-    # traffic file Performa Produk = Shopee saja; TikTok (Akar Analitik Toko) belum tersambung
-    TM = traffic_monthly(T) if platform == "shopee" else pd.DataFrame()
-    out = dict(platform=platform, months=[], month=None, has_traffic=bool(len(TM)))
-    if not len(TM) or not len(O):
+    out = dict(platform=platform, months=[], month=None, has_traffic=False, skipped_months=[], last_order=None)
+    if not len(O):
         return out
     Oall = O[(~O["is_unpaid"]) & (~O["is_batal"]) & (~O["is_retur"])].assign(month=lambda d: d["created"].dt.strftime("%Y-%m"))
     O = _channel_filter(O, platform)
     O = O[~O["is_unpaid"]].copy()
+    if not len(O):
+        return out
     O["month"] = O["created"].dt.strftime("%Y-%m")
     for c in ("hpp_item", "product"):
         O[c] = O[c].fillna("").astype(str)
     O["key"] = O["hpp_item"].where(O["hpp_item"].str.strip() != "", O["product"])
-    # traffic → item HPP lewat pemetaan listing yang sama dengan pesanan
-    title2key = O.drop_duplicates("product").set_index("product")["key"].to_dict()
-    if toko is not None:
-        try:
-            master, mapping = hppmod.load(toko)
-            miss = [p for p in TM["product"].unique() if p not in title2key]
-            if miss and master.get("items"):
-                res = hppmod.resolve_pairs({(p, "") for p in miss}, master["items"], mapping, master.get("col", "hpp"))
-                for p in miss:
-                    if res[(p, "")]["item"]:
-                        title2key[p] = res[(p, "")]["item"]
-        except Exception:
-            pass
-    TM["key"] = [title2key.get(p, p) for p in TM["product"]]
-    # bulan dianalisa hanya bila data pesanan menutupnya sampai akhir periode file traffic (toleransi 1 hari)
-    last_order = O["created"].max() if len(O) else pd.NaT
-    cover = TM.groupby("month")["period_to"].max()
-    skipped = [m for m in sorted(TM["month"].unique()) if pd.isna(last_order) or last_order.normalize() < cover[m] - pd.Timedelta(days=1)]
-    months = [m for m in sorted(TM["month"].unique()) if m not in skipped]
-    out["skipped_months"] = skipped
-    out["last_order"] = str(last_order)[:10] if pd.notna(last_order) else None
+    last_order = O["created"].max().normalize()
+    out["last_order"] = str(last_order)[:10]
+
+    # traffic per produk × bulan (Shopee, file) dan traffic toko per hari (TikTok, Akar)
+    TM = traffic_monthly(T) if platform == "shopee" else pd.DataFrame()
+    if len(TM):
+        title2key = O.drop_duplicates("product").set_index("product")["key"].to_dict()
+        if toko is not None:
+            try:
+                master, mapping = hppmod.load(toko)
+                miss = [p for p in TM["product"].unique() if p not in title2key]
+                if miss and master.get("items"):
+                    res = hppmod.resolve_pairs({(p, "") for p in miss}, master["items"], mapping, master.get("col", "hpp"))
+                    for p in miss:
+                        if res[(p, "")]["item"]:
+                            title2key[p] = res[(p, "")]["item"]
+            except Exception:
+                pass
+        TM["key"] = [title2key.get(p, p) for p in TM["product"]]
+        cover = TM.groupby("month")["period_to"].max()
+        # file traffic dipakai hanya bila data pesanan menutup periodenya (toleransi 1 hari)
+        skipped = [m for m in cover.index if last_order < cover[m] - pd.Timedelta(days=1)]
+        TM = TM[~TM["month"].isin(skipped)]
+        out["skipped_months"] = skipped
+    TT = pd.DataFrame()
+    if platform == "tiktok" and AT is not None and len(AT) and "pengunjung" in AT:
+        TT = AT[(AT["channel"].str.lower() == "tiktok") & AT["pengunjung"].notna()].copy()
+        TT["month"] = TT["tanggal"].str[:7]
+    tr_months = set(TM["month"]) if len(TM) else set(TT["month"]) if len(TT) else set()
+    out["has_traffic"] = bool(tr_months)
+    order_months = sorted(O["month"].unique())
+    start = min(tr_months) if tr_months else order_months[max(0, len(order_months) - 12)]
+    months = [m for m in order_months if m >= start]
     if not months:
         return out
+
+    def month_end(m):
+        me = pd.Timestamp(m + "-01") + pd.offsets.MonthEnd(0)
+        if len(TM) and m in set(TM["month"]):
+            return min(me, TM.loc[TM["month"] == m, "period_to"].max().normalize())
+        if len(TT) and m in set(TT["month"]):
+            return min(me, last_order, pd.Timestamp(TT.loc[TT["month"] == m, "tanggal"].max()))
+        return min(me, last_order)
+
+    ends = {m: month_end(m) for m in months}
+    O = O[[ends.get(m) is not None and c < ends[m] + pd.Timedelta(days=1) for m, c in zip(O["month"], O["created"])]]
     month = month if month in months else months[-1]
     sold = O[(~O["is_batal"]) & (~O["is_retur"])]
 
-    # promo per item × bulan (aturan dasar per bulan: < 93% harga normal)
     D = product_month_detail(O.assign(is_unpaid=False), I, ads, "all", None, True, months[0] + "-01",
-                             (pd.Timestamp(months[-1] + "-01") + pd.offsets.MonthEnd(0)).strftime("%Y-%m-%d"))
+                             max(ends.values()).strftime("%Y-%m-%d"))
     promo = {}
     for it in D["items"]:
         for m, d in it["months"].items():
             p = promo.setdefault(m, [0.0, 0.0])
             p[0] += d["unit_promo"]; p[1] += d["unit"]
-    ads_m = {}
-    for m in months:
-        pc, pool = _ads_pct_by_channel(Oall, ads, [m])
-        ads_m[m] = pool.get(SHOPEE) if platform == "shopee" else None
+    ads_m = {m: store_ads_month(Oall, ads, AD, platform, m, ends[m]) for m in months}
 
     def month_row(m):
-        t = TM[TM["month"] == m]
         s = sold[sold["month"] == m]
         a = O[O["month"] == m]
-        r = dict(month=m, full=bool(t["full"].all()) if len(t) else False,
+        e = ends[m]
+        r = dict(month=m, end=e.strftime("%Y-%m-%d"), days=int(e.day), dim=int(e.days_in_month), full=int(e.day) == int(e.days_in_month),
                  penjualan=float(s["bruto"].sum()), pesanan=float(s["order_id"].nunique()), unit=float(s["qty"].sum()),
                  pesanan_masuk=float(a["order_id"].nunique()), batal=float(a.loc[a["is_batal"], "order_id"].nunique()),
                  retur=float(a.loc[a["is_retur"], "order_id"].nunique()),
                  pembeli=float(s["buyer_key"].replace("", np.nan).nunique()) if "buyer_key" in s else None,
-                 dilihat=float(t["dilihat"].sum()), diklik=float(t["diklik"].sum()), pengunjung=float(t["pengunjung"].sum()),
-                 klik_cari=float(t["klik_cari"].sum()), keranjang=float(t["keranjang_pengunjung"].sum()),
-                 pembeli_shopee=float(t["pembeli_dibuat"].sum()), tanpa_beli=float(t["tanpa_beli"].sum()),
-                 iklan=ads_m.get(m), unit_promo=(promo.get(m) or [0, 0])[0], unit_all=(promo.get(m) or [0, 0])[1], produk=int(len(t)))
+                 unit_promo=(promo.get(m) or [0, 0])[0], unit_all=(promo.get(m) or [0, 0])[1])
+        tr = dict(dilihat=None, diklik=None, pengunjung=None, klik_cari=None, keranjang=None, pembeli_shopee=None, tanpa_beli=None,
+                  kunjungan_halaman=None, produk=0)
+        if len(TM) and m in set(TM["month"]):
+            t = TM[TM["month"] == m]
+            tr.update(dilihat=float(t["dilihat"].sum()), diklik=float(t["diklik"].sum()), pengunjung=float(t["pengunjung"].sum()),
+                      klik_cari=float(t["klik_cari"].sum()), keranjang=float(t["keranjang_pengunjung"].sum()),
+                      pembeli_shopee=float(t["pembeli_dibuat"].sum()), tanpa_beli=float(t["tanpa_beli"].sum()), produk=int(len(t)))
+        elif len(TT) and m in set(TT["month"]):
+            t = TT[(TT["month"] == m) & (TT["tanggal"] <= e.strftime("%Y-%m-%d"))]
+            tr.update(pengunjung=float(pd.to_numeric(t["pengunjung"], errors="coerce").sum()),
+                      kunjungan_halaman=float(pd.to_numeric(t.get("kunjungan_halaman"), errors="coerce").sum()) if "kunjungan_halaman" in t else None)
+        r.update(tr)
+        am = ads_m[m]
+        r["iklan"] = sum(d["spend"] for d in am.values()) if am else None
+        r["ads"] = am
         return r
 
     rows = {m: month_row(m) for m in months}
 
     def ratios(r):
+        v = r["pengunjung"]
         return dict(
-            penjualan=r["penjualan"], pengunjung=r["pengunjung"],
-            cr=_ratio(r["pesanan"], r["pengunjung"]), aov=_ratio(r["penjualan"], r["pesanan"]),
+            penjualan=r["penjualan"], pengunjung=v,
+            cr=_ratio(r["pesanan"], v), aov=_ratio(r["penjualan"], r["pesanan"]),
             dilihat=r["dilihat"], ctr=_ratio(r["diklik"], r["dilihat"]), diklik=r["diklik"],
-            pct_cari=_ratio(r["klik_cari"], r["diklik"]), iklan=r["iklan"], iklan_per_pengunjung=_ratio(r["iklan"], r["pengunjung"]) if r["iklan"] else None,
-            atc=_ratio(r["keranjang"], r["pengunjung"]), checkout=_ratio(r["pembeli_shopee"], r["keranjang"]),
+            pct_cari=_ratio(r["klik_cari"], r["diklik"]), iklan=r["iklan"], iklan_per_pengunjung=_ratio(r["iklan"], v),
+            acr=_ratio(r["iklan"], r["penjualan"]), iklan_per_pesanan=_ratio(r["iklan"], r["pesanan"]),
+            atc=_ratio(r["keranjang"], v), checkout=_ratio(r["pembeli_shopee"], r["keranjang"]),
             batal=_ratio(r["batal"], r["pesanan_masuk"]), retur=_ratio(r["retur"], r["pesanan_masuk"] - r["batal"]),
             harga_unit=_ratio(r["penjualan"], r["unit"]), unit_pesanan=_ratio(r["unit"], r["pesanan"]),
-            promo=_ratio(r["unit_promo"], r["unit_all"]), pesanan=r["pesanan"], unit=r["unit"])
+            promo=_ratio(r["unit_promo"], r["unit_all"]), pesanan=r["pesanan"], unit=r["unit"],
+            days=r.get("days"), full=r.get("full"))
 
-    def bench_of(ms):
+    SKIP = ("month", "end", "days", "dim", "full", "ads", "produk")
+
+    def bench_of(ms, target):
+        """Rata-rata bulan pembanding; untuk bulan target yang belum penuh, tiap bulan disetarakan ke jumlah hari target."""
         if not ms:
-            return None
+            return None, None
         n = len(ms)
-        num = [k for k in rows[ms[0]] if k not in ("month", "full")]
-        agg = {k: sum((rows[m][k] or 0) for m in ms) for k in num}
-        if all(rows[m]["iklan"] is None for m in ms):
-            agg["iklan"] = None
-        b = ratios(agg)
-        for k in ("penjualan", "pengunjung", "dilihat", "diklik", "pesanan", "unit"):
-            b[k] = agg[k] / n          # level = rata-rata per bulan
-        b["iklan"] = agg["iklan"] / n if agg.get("iklan") else None
-        return b
+        f = {m: (1.0 if target["full"] else target["days"] / rows[m]["days"]) for m in ms}
+        num = [k for k in rows[ms[0]] if k not in SKIP]
+        agg = {}
+        for k in num:
+            vals = [rows[m][k] for m in ms]
+            agg[k] = None if all(x is None for x in vals) else sum(f[m] * (rows[m][k] or 0) for m in ms)
+        b = ratios(dict(agg, days=target["days"], full=target["full"]))
+        for k in ("penjualan", "pengunjung", "dilihat", "diklik", "pesanan", "unit", "iklan"):
+            b[k] = agg[k] / n if agg.get(k) is not None else None
+        ab = {}
+        for m in ms:
+            for lab, d in rows[m]["ads"].items():
+                x = ab.setdefault(lab, {k: None for k in ADS_SUM})
+                for k in ADS_SUM:
+                    if d.get(k) is not None:
+                        x[k] = (x[k] or 0) + f[m] * d[k] / n
+        return b, ab
+
+    def ads_view(cur_ads, b_ads, penjualan):
+        labs = sorted(set(cur_ads) | set(b_ads or {}), key=lambda l: (ADS_ORDER.index(l) if l in ADS_ORDER else 99, l))
+        res = []
+        for lab in labs:
+            c, b = cur_ads.get(lab) or {}, (b_ads or {}).get(lab) or {}
+            res.append(dict(kanal=lab, src=c.get("src"), spend=c.get("spend"), b_spend=b.get("spend"), chg=_chg(c.get("spend"), b.get("spend")),
+                            pct_penjualan=_ratio(c.get("spend"), penjualan),
+                            impressions=c.get("impressions"), clicks=c.get("clicks"), ctr=_ratio(c.get("clicks"), c.get("impressions")),
+                            cpc=_ratio(c.get("spend"), c.get("clicks")), orders=c.get("orders"), revenue=c.get("revenue"),
+                            roas=_ratio(c.get("revenue"), c.get("spend")), b_roas=_ratio(b.get("revenue"), b.get("spend")),
+                            b_ctr=_ratio(b.get("clicks"), b.get("impressions")), b_cpc=_ratio(b.get("spend"), b.get("clicks"))))
+        return res
+
+    def bench_months_for(m):
+        i = months.index(m)
+        prev = months[:i]
+        if rows[m]["pengunjung"] is not None:
+            prev = [x for x in prev if rows[x]["pengunjung"] is not None]
+        return prev[-STORE_BENCH_MONTHS:]
 
     trend = []
-    for i, m in enumerate(months):
-        cur = ratios(rows[m])
-        prev = months[max(0, i - STORE_BENCH_MONTHS):i]
-        trend.append(dict(month=m, full=rows[m]["full"], bench_months=prev, **cur))
+    for m in months:
+        cur_m = ratios(rows[m])
+        trend.append(dict(month=m, bench_months=bench_months_for(m), end=rows[m]["end"],
+                          ads={lab: d["spend"] for lab, d in rows[m]["ads"].items()}, **cur_m))
     cur = ratios(rows[month])
-    bm = months[max(0, months.index(month) - STORE_BENCH_MONTHS):months.index(month)]
-    bench = bench_of(bm)
-    keys3 = ("pengunjung", "cr", "aov")
-    eff = _lmdi(cur["penjualan"], bench["penjualan"] if bench else None,
-                {k: cur[k] for k in keys3}, {k: (bench or {}).get(k) for k in keys3}) if bench else {k: None for k in keys3}
+    bm = bench_months_for(month)
+    bench, b_ads = bench_of(bm, rows[month])
+    has_tr = cur["pengunjung"] is not None
+    if bench and has_tr:
+        e3 = _lmdi(cur["penjualan"], bench["penjualan"], {k: cur[k] for k in ("pengunjung", "cr", "aov")},
+                   {k: bench.get(k) for k in ("pengunjung", "cr", "aov")})
+        eff = dict(pengunjung=e3["pengunjung"], cr=e3["cr"], aov=e3["aov"], pesanan=None)
+    elif bench:
+        e2 = _lmdi(cur["penjualan"], bench["penjualan"], {"pesanan": cur["pesanan"], "aov": cur["aov"]},
+                   {"pesanan": bench["pesanan"], "aov": bench["aov"]})
+        eff = dict(pengunjung=None, cr=None, aov=e2["aov"], pesanan=e2["pesanan"])
+    else:
+        eff = dict(pengunjung=None, cr=None, aov=None, pesanan=None)
 
-    # per produk (item HPP)
-    t1 = TM[TM["month"] == month].groupby("key").agg(pengunjung=("pengunjung", "sum"), dilihat=("dilihat", "sum"),
-                                                       diklik=("diklik", "sum"), keranjang=("keranjang_pengunjung", "sum"))
-    tb = TM[TM["month"].isin(bm)].groupby("key").agg(pengunjung=("pengunjung", "sum"), dilihat=("dilihat", "sum"),
-                                                       diklik=("diklik", "sum"), keranjang=("keranjang_pengunjung", "sum"))
-    s1 = sold[sold["month"] == month].groupby("key").agg(penjualan=("bruto", "sum"), pesanan=("order_id", "nunique"), unit=("qty", "sum"))
-    sb = sold[sold["month"].isin(bm)].groupby("key").agg(penjualan=("bruto", "sum"), pesanan=("order_id", "nunique"), unit=("qty", "sum"))
+    # per produk (item HPP); pembanding disetarakan hari seperti toko
+    fw = {m: (1.0 if rows[month]["full"] else rows[month]["days"] / rows[m]["days"]) for m in bm}
     nb = max(1, len(bm))
+
+    def tagg(ms, weight):
+        if not len(TM):
+            return pd.DataFrame(columns=["pengunjung", "dilihat", "diklik", "keranjang"])
+        t = TM[TM["month"].isin(ms)].copy()
+        w = t["month"].map(weight).fillna(1.0)
+        for c in ("pengunjung", "dilihat", "diklik", "keranjang_pengunjung"):
+            t[c] = t[c] * w
+        return t.groupby("key").agg(pengunjung=("pengunjung", "sum"), dilihat=("dilihat", "sum"), diklik=("diklik", "sum"),
+                                    keranjang=("keranjang_pengunjung", "sum"))
+
+    def sagg(ms, weight):
+        s = sold[sold["month"].isin(ms)]
+        g = s.groupby(["key", "month"]).agg(penjualan=("bruto", "sum"), pesanan=("order_id", "nunique"), unit=("qty", "sum")).reset_index()
+        w = g["month"].map(weight).fillna(1.0)
+        for c in ("penjualan", "pesanan", "unit"):
+            g[c] = g[c] * w
+        return g.groupby("key")[["penjualan", "pesanan", "unit"]].sum()
+
+    t1, tb = tagg([month], {month: 1.0}), tagg(bm, fw)
+    s1, sb = sagg([month], {month: 1.0}), sagg(bm, fw)
     prods = []
     for k in sorted(set(t1.index) | set(tb.index) | set(s1.index)):
-        a = dict(pengunjung=float(t1["pengunjung"].get(k, 0)), dilihat=float(t1["dilihat"].get(k, 0)), diklik=float(t1["diklik"].get(k, 0)),
-                 keranjang=float(t1["keranjang"].get(k, 0)), penjualan=float(s1["penjualan"].get(k, 0)), pesanan=float(s1["pesanan"].get(k, 0)),
-                 unit=float(s1["unit"].get(k, 0)))
-        b = dict(pengunjung=float(tb["pengunjung"].get(k, 0)) / nb, dilihat=float(tb["dilihat"].get(k, 0)) / nb,
-                 diklik=float(tb["diklik"].get(k, 0)) / nb, keranjang=float(tb["keranjang"].get(k, 0)) / nb,
-                 penjualan=float(sb["penjualan"].get(k, 0)) / nb, pesanan=float(sb["pesanan"].get(k, 0)) / nb, unit=float(sb["unit"].get(k, 0)) / nb)
+        def g(df, c, div=1.0):
+            return float(df[c].get(k, 0)) / div if c in df else 0.0
+        a = dict(pengunjung=g(t1, "pengunjung"), dilihat=g(t1, "dilihat"), diklik=g(t1, "diklik"), keranjang=g(t1, "keranjang"),
+                 penjualan=g(s1, "penjualan"), pesanan=g(s1, "pesanan"), unit=g(s1, "unit"))
+        b = dict(pengunjung=g(tb, "pengunjung", nb), dilihat=g(tb, "dilihat", nb), diklik=g(tb, "diklik", nb), keranjang=g(tb, "keranjang", nb),
+                 penjualan=g(sb, "penjualan", nb), pesanan=g(sb, "pesanan", nb), unit=g(sb, "unit", nb))
         if not a["pengunjung"] and not a["penjualan"] and not b["penjualan"]:
             continue
         pa = dict(pengunjung=a["pengunjung"], cr=_ratio(a["pesanan"], a["pengunjung"]), aov=_ratio(a["penjualan"], a["pesanan"]))
         pb = dict(pengunjung=b["pengunjung"], cr=_ratio(b["pesanan"], b["pengunjung"]), aov=_ratio(b["penjualan"], b["pesanan"]))
-        e = _lmdi(a["penjualan"], b["penjualan"], pa, pb) if bm else {k: None for k in keys3}
-        prods.append(dict(item=k, **{f"{x}": a[x] for x in a}, cr=pa["cr"], aov=pa["aov"], ctr=_ratio(a["diklik"], a["dilihat"]),
+        if bm and len(TM):
+            e = _lmdi(a["penjualan"], b["penjualan"], pa, pb)
+        elif bm:
+            e2 = _lmdi(a["penjualan"], b["penjualan"], {"pesanan": a["pesanan"], "aov": pa["aov"]}, {"pesanan": b["pesanan"], "aov": pb["aov"]})
+            e = dict(pengunjung=None, cr=None, aov=e2["aov"], pesanan=e2["pesanan"])
+        else:
+            e = {k: None for k in ("pengunjung", "cr", "aov")}
+        prods.append(dict(item=k, **a, cr=pa["cr"], aov=pa["aov"], ctr=_ratio(a["diklik"], a["dilihat"]),
                           atc=_ratio(a["keranjang"], a["pengunjung"]),
-                          b_pengunjung=b["pengunjung"], b_cr=pb["cr"], b_aov=pb["aov"], b_penjualan=b["penjualan"],
+                          b_pengunjung=b["pengunjung"], b_cr=pb["cr"], b_aov=pb["aov"], b_penjualan=b["penjualan"], b_pesanan=b["pesanan"],
                           b_ctr=_ratio(b["diklik"], b["dilihat"]), b_atc=_ratio(b["keranjang"], b["pengunjung"]),
                           d_penjualan=a["penjualan"] - b["penjualan"],
-                          e_traffic=e["pengunjung"], e_cr=e["cr"], e_aov=e["aov"]))
+                          e_traffic=e.get("pengunjung"), e_cr=e.get("cr"), e_aov=e.get("aov"), e_pesanan=e.get("pesanan")))
     prods.sort(key=lambda p: -p["penjualan"])
 
-    recs = store_recommendations(cur, bench, eff, prods) if bench else []
-    out.update(months=months, month=month, full=rows[month]["full"], bench_months=bm, cur=cur, bench=bench,
-               effects=dict(traffic=eff["pengunjung"], cr=eff["cr"], aov=eff["aov"]),
-               delta=(cur["penjualan"] - bench["penjualan"]) if bench else None, raw=rows[month],
+    ads_rows = ads_view(rows[month]["ads"], b_ads, cur["penjualan"])
+    recs = (store_recommendations(cur, bench, eff, prods) + ads_recommendations(cur, bench, ads_rows)) if bench else []
+    recs.sort(key=lambda r: (r["level"] != "bad", -abs(r["rp"] or 0)))
+    r0 = rows[month]
+    out.update(months=months, month=month, full=r0["full"], days=r0["days"], dim=r0["dim"], end=r0["end"], has_traffic_month=has_tr,
+               bench_months=bm, cur=cur, bench=bench,
+               effects=dict(traffic=eff["pengunjung"], cr=eff["cr"], aov=eff["aov"], pesanan=eff["pesanan"]),
+               delta=(cur["penjualan"] - bench["penjualan"]) if bench else None, raw={k: v for k, v in r0.items() if k != "ads"},
+               projection=(dict(penjualan=cur["penjualan"] / r0["days"] * r0["dim"], iklan=(cur["iklan"] or 0) / r0["days"] * r0["dim"] if cur["iklan"] else None)
+                           if not r0["full"] else None),
+               ads=dict(rows=ads_rows, total=cur["iklan"], b_total=bench.get("iklan") if bench else None,
+                        src=sorted({d["src"] for d in r0["ads"].values()}),
+                        trend=[dict(month=t["month"], **t["ads"]) for t in trend]),
                trend=trend, products=prods, recommendations=recs,
                rules=dict(bench_months=STORE_BENCH_MONTHS, flag=STORE_FLAG, flag_aov=STORE_FLAG_AOV))
     return out
+
+
+def ads_recommendations(cur, bench, ads_rows):
+    """Temuan iklan: rasio biaya iklan, ROAS/CTR/CPC per kanal (bila datanya dari Akar), dan kanal yang dikurangi
+    saat pengunjung/pesanan turun."""
+    recs = []
+    acr, b_acr = cur.get("acr"), bench.get("acr")
+    if acr is not None and b_acr and (acr - b_acr) / b_acr >= STORE_FLAG:
+        recs.append(dict(var="iklan", level="bad", rp=None, products=[],
+                         title=f"Biaya iklan makin mahal dibanding penjualan: {fmt_id(round(100 * acr, 1))}% vs {fmt_id(round(100 * b_acr, 1))}%",
+                         why="Rasio biaya iklan ÷ penjualan (ACR) naik ≥ 10% dari rata-rata 3 bulan.",
+                         todo=["Cek kanal dengan ROAS turun di tabel Iklan per kanal", "Pindahkan anggaran ke kanal/kampanye dengan ROAS tertinggi"]))
+    vol = cur.get("pengunjung") if cur.get("pengunjung") is not None else cur.get("pesanan")
+    b_vol = bench.get("pengunjung") if cur.get("pengunjung") is not None else bench.get("pesanan")
+    v_chg = (vol - b_vol) / b_vol if vol is not None and b_vol else None
+    for r in ads_rows:
+        k = r["kanal"]
+        if r["roas"] is not None and r["b_roas"] and (r["roas"] - r["b_roas"]) / r["b_roas"] <= -STORE_FLAG:
+            recs.append(dict(var="iklan", level="bad", rp=None, products=[],
+                             title=f"ROAS {k} turun ke {fmt_id(round(r['roas'], 2))} (rata-rata 3 bulan {fmt_id(round(r['b_roas'], 2))})",
+                             why=f"Omzet iklan per Rp1 biaya {k} turun ≥ 10%.",
+                             todo=["Matikan/turunkan kampanye dengan ROAS di bawah target", "Ganti materi iklan yang CTR-nya turun",
+                                   "Cek harga & stok produk yang diiklankan"]))
+        if r["chg"] is not None and r["chg"] <= -100 * STORE_FLAG and v_chg is not None and v_chg <= -STORE_FLAG:
+            recs.append(dict(var="iklan", level="bad", rp=None, products=[],
+                             title=f"Biaya {k} turun {fmt_id(round(-r['chg'], 1))}% bersamaan dengan {'pengunjung' if cur.get('pengunjung') is not None else 'pesanan'} turun {fmt_id(round(-100 * v_chg, 1))}%",
+                             why=f"{k} Rp{fmt_id(round(r['spend'] or 0))} vs rata-rata Rp{fmt_id(round(r['b_spend'] or 0))} (setara hari).",
+                             todo=[f"Cek apakah anggaran {k} sengaja dikurangi atau iklan berhenti (saldo, penolakan, batas harian)",
+                                   "Bila ROAS kanal ini masih di atas target, kembalikan anggarannya"]))
+    return recs
 
 
 def _rp(x):

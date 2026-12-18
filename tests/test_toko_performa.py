@@ -109,6 +109,49 @@ def test_tiktok_without_akar():
     assert P["has_traffic"] is False
 
 
+
+def test_mtd_scaled_bench_and_ads():
+    """Bulan berjalan (Des 1–15, tanpa file traffic): pembanding disetarakan 15 hari, dibedah Pesanan × AOV; iklan per kanal
+    dari tab Iklan (Meta reguler & CPAS ke Shopee, TikTok Ads tidak), lalu dari Akar harian bila ada."""
+    O, T = [], []
+    for m in ("2026-09", "2026-10", "2026-11"):
+        O += _orders(m, 30, 100000)
+        T.append(_traffic(m, "1", "A", 100000, 5000, 1000, 200, 30))
+    dec = [dict(r, created=pd.Timestamp("2026-12-%02d" % (1 + i % 15)))
+           for i, r in enumerate(_orders("2026-12", 15, 100000))]
+    O += dec
+    ads = dict(channels=["Iklan Shopee Ads", "Iklan Meta Ads", "Iklan Shopee CPAS", "Iklan Tiktok Ads"],
+               attribution={"Iklan Shopee Ads": "shopee", "Iklan Meta Ads": "shopee", "Iklan Shopee CPAS": "shopee", "Iklan Tiktok Ads": "tiktok"},
+               months={m: {"Iklan Shopee Ads": 300000, "Iklan Meta Ads": 200000, "Iklan Shopee CPAS": 100000, "Iklan Tiktok Ads": 999}
+                       for m in ("2026-09", "2026-10", "2026-11")})
+    ads["months"]["2026-12"] = {"Iklan Shopee Ads": 100000, "Iklan Meta Ads": 50000, "Iklan Shopee CPAS": 0, "Iklan Tiktok Ads": 5}
+    P = analysis.store_performance(pd.DataFrame(O), pd.DataFrame(), pd.DataFrame(T), ads, None, "shopee")
+    assert P["month"] == "2026-12" and P["days"] == 15 and not P["full"] and P["cur"]["pengunjung"] is None
+    b = P["bench"]
+    # tiap bulan pembanding disetarakan 15 hari: Sep 30 → ×0,5; Okt 31 → ×15/31; Nov 30 → ×0,5
+    f = (0.5 + 15 / 31 + 0.5) / 3
+    assert abs(b["penjualan"] - 3000000 * f) < 1e-3 and abs(b["pesanan"] - 30 * f) < 1e-6, b
+    e = P["effects"]
+    assert e["traffic"] is None and abs(e["pesanan"] + e["aov"] - P["delta"]) < 1e-3
+    assert abs(P["projection"]["penjualan"] - 1500000 / 15 * 31) < 1e-3
+    rows = {r["kanal"]: r for r in P["ads"]["rows"]}
+    assert set(rows) == {"Shopee Ads", "Meta Ads", "Meta CPAS"} and rows["Shopee Ads"]["spend"] == 100000
+    assert abs(rows["Meta Ads"]["b_spend"] - 200000 * f) < 1e-3 and P["ads"]["total"] == 150000
+    # Akar harian menggantikan tab Iklan untuk bulan itu, dengan ROAS
+    AD = pd.DataFrame([dict(akun="Eltahj CPAS Shopee", channel="facebook", tanggal="2026-12-03", spend=1000, impressions=100, clicks=10, orders=2, revenue=8000),
+                       dict(akun="Eltahj", channel="tiktok", tanggal="2026-12-03", spend=500, impressions=0, clicks=0, orders=1, revenue=900),
+                       dict(akun="Eltahj", channel="shopee", tanggal="2026-12-20", spend=7, impressions=1, clicks=1, orders=0, revenue=0)])
+    P = analysis.store_performance(pd.DataFrame(O), pd.DataFrame(), pd.DataFrame(T), ads, None, "shopee", AD=AD)
+    rows = {r["kanal"]: r for r in P["ads"]["rows"]}
+    assert rows["Meta CPAS"]["spend"] == 1000 and rows["Meta CPAS"]["roas"] == 8 and rows["Meta CPAS"]["src"] == "Akar"
+    assert "TikTok Ads" not in rows and (rows.get("Shopee Ads") or {}).get("spend") is None   # 20 Des di luar MTD 1–15
+    # TikTok: pengunjung dari Akar Analitik Toko
+    Ot = [dict(r, platform="TikTok", channel="TikTok") for r in dec]
+    AT = pd.DataFrame([dict(akun="Eltahj", channel="tiktok", tanggal="2026-12-%02d" % d, pengunjung=100) for d in range(1, 16)])
+    P = analysis.store_performance(pd.DataFrame(Ot), pd.DataFrame(), pd.DataFrame(), ads, None, "tiktok", AT=AT)
+    assert P["cur"]["pengunjung"] == 1500 and abs(P["cur"]["cr"] - 15 / 1500) < 1e-12
+
+
 if __name__ == "__main__":
     for k, f in list(globals().items()):
         if k.startswith("test_") and callable(f):

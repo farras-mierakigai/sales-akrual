@@ -283,6 +283,22 @@ akar_link = Table(
     Column("accounts", Text, nullable=False, default="[]"),     # JSON [{id, nama, platform, aktif}]
     Column("last_sync", DateTime),
     Column("last_error", Text, nullable=False, default=""),
+    Column("bisnis", Text, nullable=False, default=""),         # nama bisnis/toko di Akar untuk data harian (kosong = nama toko)
+)
+
+# data harian dari Akar: kind 'iklan' (iklan_harian_semua_toko, per akun iklan per hari) dan 'toko'
+# (analitik_tiktok jalur toko: performa toko per kanal per hari, TikTok membawa pengunjung & konversi)
+akar_daily = Table(
+    "akar_daily", meta,
+    Column("id", Integer, primary_key=True),
+    Column("toko_id", Integer, ForeignKey("toko.id", ondelete="CASCADE"), nullable=False),
+    Column("kind", String(16), nullable=False),
+    Column("akun", Text, nullable=False, default=""),
+    Column("channel", String(16), nullable=False, default=""),
+    Column("tanggal", String(10), nullable=False),
+    Column("data", Text, nullable=False, default="{}"),
+    Column("synced_at", DateTime),
+    Index("ix_akar_daily_toko", "toko_id", "kind", "tanggal"),
 )
 
 akar_month = Table(
@@ -348,6 +364,9 @@ def _migrate_schema(eng):
         for col in ("buyer", "buyer_key", "province", "city", "district"):
             if col not in cols_ol:
                 run(cx, f"ALTER TABLE order_line ADD COLUMN {col} TEXT")
+        cols_ak = {c["name"] for c in sa.inspect(cx).get_columns("akar_link")}
+        if "bisnis" not in cols_ak:
+            run(cx, "ALTER TABLE akar_link ADD COLUMN bisnis TEXT NOT NULL DEFAULT ''")
         cols_ws = {c["name"] for c in sa.inspect(cx).get_columns("workspace")}
         if "status" not in cols_ws:
             run(cx, "ALTER TABLE workspace ADD COLUMN status VARCHAR(16) NOT NULL DEFAULT 'active'")
@@ -465,7 +484,7 @@ def delete_toko(name):
         if tid is None:
             return False
         for t in (order_line, income_line, adjustment_line, unsettled_line, traffic_line, upload, hpp_item, hpp_map, ads_channel,
-                  ads_month, akar_link, akar_month, akar_sku):
+                  ads_month, akar_link, akar_month, akar_sku, akar_daily):
             cx.execute(delete(t).where(t.c.toko_id == tid))
         cx.execute(delete(toko).where(toko.c.id == tid))
     return True
@@ -702,10 +721,11 @@ def akar_link_get(name):
         acc = json.loads(r["accounts"] or "[]")
     except ValueError:
         acc = []
-    return dict(api_key=r["api_key"] or "", accounts=acc, last_sync=str(r["last_sync"] or "")[:16], last_error=r["last_error"] or "")
+    return dict(api_key=r["api_key"] or "", accounts=acc, last_sync=str(r["last_sync"] or "")[:16], last_error=r["last_error"] or "",
+                bisnis=r.get("bisnis") or "")
 
 
-def akar_link_save(name, api_key=None, accounts=None, last_sync=None, last_error=None):
+def akar_link_save(name, api_key=None, accounts=None, last_sync=None, last_error=None, bisnis=None):
     with engine().begin() as cx:
         tid = toko_id(cx, name)
         if tid is None:
@@ -720,6 +740,8 @@ def akar_link_save(name, api_key=None, accounts=None, last_sync=None, last_error
             vals["last_sync"] = last_sync
         if last_error is not None:
             vals["last_error"] = last_error
+        if bisnis is not None:
+            vals["bisnis"] = bisnis
         if cur is None:
             cx.execute(insert(akar_link).values(toko_id=tid, **{"api_key": "", "accounts": "[]", "last_error": "", **vals}))
         elif vals:
@@ -732,7 +754,7 @@ def akar_link_delete(name):
         tid = toko_id(cx, name)
         if tid is None:
             return
-        for t in (akar_link, akar_month, akar_sku):
+        for t in (akar_link, akar_month, akar_sku, akar_daily):
             cx.execute(delete(t).where(t.c.toko_id == tid))
         bump(cx, tid)
 
@@ -766,6 +788,42 @@ def akar_load(name):
         M = pd.read_sql(select(akar_month).where(akar_month.c.toko_id == tid, akar_month.c.account_id.in_(aktif)), cx)
         S = pd.read_sql(select(akar_sku).where(akar_sku.c.toko_id == tid, akar_sku.c.account_id.in_(aktif)), cx)
     return M, S
+
+def akar_daily_store(name, kind, dates, rows):
+    """Ganti data harian Akar satu jenis untuk tanggal-tanggal itu. rows = [dict(akun, channel, tanggal, data)]."""
+    now = dt.datetime.now()
+    dates = sorted(set(dates))
+    with engine().begin() as cx:
+        tid = toko_id(cx, name)
+        if tid is None:
+            raise KeyError(name)
+        for i in range(0, len(dates), 500):
+            cx.execute(delete(akar_daily).where(akar_daily.c.toko_id == tid, akar_daily.c.kind == kind,
+                                                akar_daily.c.tanggal.in_(dates[i:i + 500])))
+        if rows:
+            cx.execute(insert(akar_daily), [dict(toko_id=tid, kind=kind, akun=r.get("akun") or "", channel=r.get("channel") or "",
+                                                 tanggal=r["tanggal"], data=json.dumps(r.get("data") or {}, ensure_ascii=False, default=str),
+                                                 synced_at=now) for r in rows])
+        bump(cx, tid)
+
+
+def akar_daily_load(name, kind):
+    """→ DataFrame (akun, channel, tanggal, synced_at, + kolom angka dari data)."""
+    with engine().connect() as cx:
+        tid = toko_id(cx, name)
+        if tid is None:
+            return pd.DataFrame()
+        rs = cx.execute(select(akar_daily.c.akun, akar_daily.c.channel, akar_daily.c.tanggal, akar_daily.c.data, akar_daily.c.synced_at)
+                        .where(akar_daily.c.toko_id == tid, akar_daily.c.kind == kind)).all()
+    out = []
+    for akun, ch, tg, data, at in rs:
+        try:
+            d = json.loads(data or "{}")
+        except ValueError:
+            d = {}
+        out.append(dict(d, akun=akun, channel=ch, tanggal=tg, synced_at=str(at or "")[:16]))
+    return pd.DataFrame(out)
+
 
 # ---------------------------------------------------------------- HPP
 

@@ -188,6 +188,80 @@ def month_list(m_from, m_to):
     return out
 
 
+# ---------------------------------------------------------------- data harian: iklan per akun & performa toko (traffic TikTok)
+
+ADS_FIELDS = ("spend", "impressions", "clicks", "orders", "revenue")
+TOKO_FIELDS = ("gmv", "pesanan", "pembeli", "dibatalkan", "refund", "item_terjual", "pengunjung", "kunjungan_halaman", "konversi",
+               "gmv_live", "gmv_video", "gmv_kartu_produk", "gmv_iklan", "biaya_iklan", "klik_iklan", "tayangan_iklan")
+
+
+def _items(h):
+    return (h or {}).get("items") or [] if isinstance(h, dict) else (h or [])
+
+
+def _month_dates(m, until=None):
+    a, b = _month_bounds(m)
+    out = []
+    while a <= min(b, until or dt.date.today()):
+        out.append(a.isoformat())
+        a += dt.timedelta(days=1)
+    return out
+
+
+def fetch_ads_daily(api_key, bisnis, months):
+    """Iklan harian (Shopee Ads, TikTok Ads, Meta Reguler, Meta CPAS, …) milik satu bisnis Akar → (tanggal, baris)."""
+    want = [d for m in months for d in _month_dates(m)]
+    if not want:
+        return [], []
+    b = bisnis.strip().lower()
+    h = call(api_key, "iklan_harian_semua_toko", {"cari": bisnis, "batas": 500})
+    rows = [r for r in _items(h) if (r.get("bisnis") or "").strip().lower() == b and r.get("ads_date") in set(want)]
+    got = {r["ads_date"] for r in rows}
+    oldest = min((r.get("ads_date") for r in _items(h) if r.get("ads_date")), default=None)
+    if isinstance(h, dict) and h.get("has_more") and oldest:
+        for d in want:                       # tanggal lebih tua dari jendela 500 baris: tarik per tanggal
+            if d < oldest and d not in got:
+                rows += [r for r in _items(call(api_key, "iklan_harian_semua_toko", {"cari": d, "batas": 200}))
+                         if (r.get("bisnis") or "").strip().lower() == b and r.get("ads_date") == d]
+    out = [dict(akun=r.get("toko") or "", channel=r.get("channel") or "", tanggal=r["ads_date"],
+                data={k: r.get(k) for k in ADS_FIELDS}) for r in rows]
+    return want, out
+
+
+def fetch_toko_daily(api_key, bisnis, months):
+    """Performa toko harian per kanal (analitik_tiktok jalur toko): TikTok membawa pengunjung & konversi."""
+    b = bisnis.strip().lower()
+    want, out = [], []
+    for m in months:
+        want += _month_dates(m)
+        h = call(api_key, "analitik_tiktok", {"jalur": "toko", "bulan": m, "cari": bisnis, "batas": 200})
+        for r in _items(h):
+            if b not in (r.get("toko") or "").strip().lower() or not r.get("tanggal"):
+                continue
+            out.append(dict(akun=r.get("toko") or "", channel=(r.get("kanal") or "").lower(), tanggal=r["tanggal"],
+                            data={k: r.get(k) for k in TOKO_FIELDS}))
+    return want, out
+
+
+def sync_daily(toko, months=None):
+    """Tarik iklan harian & performa toko harian dari Akar (default bulan ini + bulan lalu). Gagal satu jenis tidak
+    menghentikan jenis lain. → log [dict(jenis, ok, baris|pesan)]."""
+    link = db.akar_link_get(toko)
+    if not link or not link["api_key"]:
+        raise AkarError("toko ini belum punya kunci Akar")
+    months = months or default_months(2)
+    bisnis = link.get("bisnis") or toko
+    log = []
+    for kind, fn in (("iklan", fetch_ads_daily), ("toko", fetch_toko_daily)):
+        try:
+            dates, rows = fn(link["api_key"], bisnis, months)
+            db.akar_daily_store(toko, kind, dates, rows)
+            log.append(dict(jenis=kind, ok=True, baris=len(rows), bisnis=bisnis))
+        except Exception as e:          # gagal satu jenis (izin, bentuk jawaban) tidak menggagalkan sinkron bulanan
+            log.append(dict(jenis=kind, ok=False, pesan=str(e) or type(e).__name__, bisnis=bisnis))
+    return log
+
+
 def sync(toko, months=None):
     """Tarik ulang data Akar untuk bulan-bulan itu (default 3 bulan terakhir). → dict hasil per akun × bulan."""
     link = db.akar_link_get(toko)
@@ -208,6 +282,9 @@ def sync(toko, months=None):
         db.akar_link_save(toko, last_error=str(e))
         raise
     db.akar_link_save(toko, last_sync=dt.datetime.now(), last_error="")
+    for d in sync_daily(toko, months):
+        log.append(dict(akun=f"Harian · {d['jenis']}", platform="Akar", bulan=",".join(months), ada=d["ok"],
+                        penjualan=0, sku=d.get("baris", 0), catatan=d.get("pesan") or f"{d.get('baris', 0)} baris ({d['bisnis']})"))
     return log
 
 
